@@ -11,7 +11,7 @@ Borealis is a telemetry-driven dynamic wallpaper daemon that continuously synchr
 
 ---
 
-## Why "Borealis"? (The Lore)
+## Why "Borealis"?
 
 > **aurora borealis** (`/ˌbɔː.riˈæl.ɪs/`) — *noun:* The luminous celestial curtain of green, violet, and crimson ribbons that dances across high-latitude polar skies, sparked by solar wind colliding with Earth's magnetosphere.
 

@@ -5,7 +5,7 @@
   - [Quick Start](getting-started.md#quick-start)
 
 - **Architecture & Foundations**
-  - [The Lore](architecture.md#why-borealis-the-lore)
+  - [The Lore](architecture.md#why-borealis)
   - [Telemetry Pipeline](architecture.md#telemetry-sensing-pipeline)
   - [Astronomical Engine](architecture.md#astronomical-mechanics--solar-phases)
   - [Space Weather Integration](architecture.md#space-weather--geomagnetic-storms)

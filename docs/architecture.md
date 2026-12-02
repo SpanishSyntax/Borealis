@@ -4,7 +4,7 @@ Borealis is designed as an autonomous, telemetry-driven environment synthesizer.
 
 ---
 
-## Why "Borealis"? (The Lore)
+## Why "Borealis"?
 
 > **aurora borealis** (`/ˌbɔː.riˈæl.ɪs/`) — *noun:* The luminous celestial curtain of green, violet, and crimson ribbons that dances across high-latitude polar skies, sparked by solar wind colliding with Earth's magnetosphere.
 

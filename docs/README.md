@@ -11,7 +11,7 @@ Borealis is a telemetry-driven background daemon that synchronizes desktop wallp
 
 ---
 
-## Why "Borealis"? (The Lore)
+## Why "Borealis"?
 
 > **aurora borealis** (`/ˌbɔː.riˈæl.ɪs/`) — *noun:* The luminous celestial curtain of green, violet, and crimson ribbons that dances across high-latitude polar skies, sparked by solar wind colliding with Earth's magnetosphere.
 
@@ -63,7 +63,7 @@ The polar night is never static; its sky pulses with the rhythmic ebb and flow o
   - [Nix & Home Manager Setup](getting-started.md#nix--home-manager-setup)
   - [Quick Start](getting-started.md#quick-start)
 - [Architecture & Foundations](architecture.md)
-  - [The Lore](architecture.md#why-borealis-the-lore)
+  - [The Lore](architecture.md#why-borealis)
   - [Telemetry Sensing Pipeline](architecture.md#telemetry-sensing-pipeline)
   - [Astronomical Mechanics & Solar Phases](architecture.md#astronomical-mechanics--solar-phases)
   - [Space Weather & Geomagnetic Storms](architecture.md#space-weather--geomagnetic-storms)
