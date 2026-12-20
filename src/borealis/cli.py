@@ -561,7 +561,7 @@ def main(argv: Optional[List[str]] = None) -> int:
                         (
                             str(e.path),
                             e.path.name,
-                            f"L={e.brightness:.2f} W={e.warmth:+.2f} | {', '.join(sorted(e.tags)[:4]) or '—'}",
+                            f"{'VID' if e.media_type == 'video' else ('GIF' if e.media_type == 'gif' else 'IMG')}  ×{e.weight:.1f}",
                         )
                         for e in entries
                     ]

@@ -125,23 +125,21 @@ def display_catalog_table(
             [
                 f"{marker}{e.path.name}",
                 mtype,
-                f"{e.brightness:.2f}",
-                f"{e.warmth:+.2f}",
-                f"{e.weight:.1f}",
-                _format_tags_compact(list(e.tags), max_items=3),
+                f"×{e.weight:.1f}",
+                _format_tags_compact(list(e.tags), max_items=4),
             ]
         )
     header_title = f"{title} ({len(entries)} items{f', showing {limit}' if len(entries) > limit else ''})"
     if hasattr(ui, "table"):
         ui.table(
-            headers=["Wallpaper", "Type", "Luma", "Warmth", "Wt", "Tags"],
+            headers=["Wallpaper", "Type", "Weight", "Tags"],
             rows=rows,
-            alignments=["left", "center", "right", "right", "right", "left"],
+            alignments=["left", "center", "right", "left"],
             title=header_title,
         )
     else:
         for r in rows:
-            print(f"{r[0]:<36} {r[1]:<4} L={r[2]} W={r[3]} w={r[4]}  {r[5]}")
+            print(f"{r[0]:<44} {r[1]:<4} {r[2]:>5}  {r[3]}")
 
 
 def display_explain(data: Dict[str, Any]) -> None:
@@ -351,16 +349,14 @@ def _browse_catalog(
             is_cur = cur_res is not None and e.path.resolve() == cur_res
             prefix = "★ " if is_cur else ""
             mtype = "VID" if e.media_type == "video" else ("GIF" if e.media_type == "gif" else "IMG")
-            tags_str = _format_tags_compact(list(e.tags), max_items=5)
-            desc = f"[{mtype}] L={e.brightness:.2f} W={e.warmth:+.2f} w={e.weight:.1f} | {tags_str}"
+            desc = f"{mtype}  ×{e.weight:.1f}"
             options.append((str(e.path), f"{prefix}{e.path.name}", desc))
 
-        print()
         picked = _safe_searchbox(
-            title=f"{title} — Select a wallpaper to inspect/tag (Esc to go back)",
+            title=title,
             options=options,
-            prompt="catalog ❯ ",
-            placeholder="Type filename, axis:tag, or media type...",
+            prompt="❯ ",
+            placeholder="Filter wallpapers...",
             limit=14,
         )
         if not picked:
@@ -517,48 +513,47 @@ def run_interactive_hub(
     """Interactive Prism Control Center launched by bare `borealis`."""
     while True:
         cur_name = engine.current_path.name if engine.current_path else "none"
+        if len(cur_name) > 48:
+            cur_name = cur_name[:47] + "…"
         resolved_target = engine.target.resolve_target()
-        dirs_str = ", ".join(str(d) for d in config.wallpaper_dirs)
         state_bits: List[str] = []
         if engine.paused:
             state_bits.append(ui.yellow("PAUSED"))
         if engine.pinned_path:
-            state_bits.append(ui.yellow(f"PINNED: {engine.pinned_path.name}"))
-        state_str = " | ".join(state_bits) if state_bits else ui.green("ACTIVE")
+            state_bits.append(ui.yellow("PINNED"))
+        state_str = " · ".join(state_bits) if state_bits else ui.green("ACTIVE")
 
         print()
-        ui.panel(
-            "BOREALIS CONTROL CENTER",
-            [
-                f"{ui.bold('Active Wall:')}  {ui.bold_cyan(cur_name)}",
-                f"{ui.bold('Engine:')}       policy={ui.cyan(engine.config.policy_mode)}  |  target={ui.cyan(resolved_target)} ({engine.config.target_name})  |  {state_str}",
-                f"{ui.bold('Catalog:')}      {engine.indexed_count} assets  ({ui.dim(dirs_str)})",
-            ],
-            border_color="1;36",
+        print(
+            f"{ui.badge()} {ui.bold_cyan(cur_name)}  "
+            f"{ui.dim('·')} {ui.cyan(engine.config.policy_mode)} "
+            f"{ui.dim('·')} {ui.cyan(resolved_target)} "
+            f"{ui.dim('·')} {state_str} "
+            f"{ui.dim(f'· {engine.indexed_count} assets')}"
         )
 
         pause_label = "Resume Rotation" if engine.paused else "Pause Rotation"
-        pin_label = "Unpin Current Wallpaper" if engine.pinned_path else "Pin Current Wallpaper"
+        pin_label = "Unpin Wallpaper" if engine.pinned_path else "Pin Wallpaper"
 
         actions: List[Tuple[str, str, str]] = [
-            ("catalog", "Browse & Tag Wallpapers (DB)", f"Fuzzy-search {engine.indexed_count} items, inspect OKLab, edit multi-axis tags"),
-            ("tags", "Browse Tags by Category (Axes)", "View tag axes table & drill into matching wallpapers"),
-            ("next", "Next Wallpaper", "Immediately switch to next scored wallpaper (bypasses cooldown/pause)"),
-            ("prev", "Previous Wallpaper", "Revert to previous wallpaper in history"),
-            ("apply", "Apply Smart Pick", "Run guarded rotation step (respects pause, pin, fullscreen, cooldown)"),
-            ("explain", "Explain Scoring", "Inspect target vector, clamp bounds, and top-10 candidate scores"),
-            ("plugins", "Toggle Signal Plugins", "Enable or disable environmental, system, desktop, and music plugins"),
-            ("policy", f"Change Policy ({engine.config.policy_mode})", "Switch between adaptive, mirror, contrary, and palette"),
-            ("target", f"Change Target ({engine.config.target_name})", "Switch between auto, caelestia, awww, hyprpaper, command, none"),
-            ("pause_toggle", pause_label, "Toggle automatic timer rotation pause"),
-            ("pin_toggle", pin_label, "Lock or unlock the active wallpaper"),
-            ("status", "Live Telemetry Dashboard", "Fetch full weather, solar, lunar, AQI, space, and system signals"),
-            ("backup", "Export / Import Tags", "Backup or restore portable hash-keyed tag JSON"),
-            ("index", "Re-index Catalog", "Scan wallpaper directories for new or modified media"),
-            ("exit", "Exit", "Close Borealis Control Center"),
+            ("catalog", "Browse & Tag Catalog", f"{engine.indexed_count} wallpapers · inspect & edit tags"),
+            ("tags", "Browse Tag Axes", "View tag categories & matching wallpapers"),
+            ("next", "Next Wallpaper", "Switch immediately"),
+            ("prev", "Previous Wallpaper", "Revert to last shown"),
+            ("apply", "Apply Smart Pick", "Guarded rotation step"),
+            ("explain", "Explain Scoring", "Target vector & top candidates"),
+            ("plugins", "Signal Plugins", "Toggle telemetry sources"),
+            ("policy", f"Policy ({engine.config.policy_mode})", "adaptive · mirror · contrary · palette"),
+            ("target", f"Target ({engine.config.target_name})", "Output compositor backend"),
+            ("pause_toggle", pause_label, "Toggle scheduled rotation"),
+            ("pin_toggle", pin_label, "Lock or unlock active wallpaper"),
+            ("status", "Telemetry Dashboard", "Live environmental & system signals"),
+            ("backup", "Export / Import Tags", "Portable content-hash JSON"),
+            ("index", "Re-index Catalog", "Rescan wallpaper directories"),
+            ("exit", "Exit", ""),
         ]
 
-        choice = _safe_select("Borealis Quick Actions:", actions)
+        choice = _safe_select("Borealis", actions)
         if not choice or choice == "exit":
             return 0
 

@@ -60,11 +60,11 @@
         ]
       },
       "locked": {
-        "lastModified": 1796227648,
-        "narHash": "sha256-ZS5QKLqpPmx91obtQ0wa2q6c12xqPDjOvvy2nJ7bl+M=",
+        "lastModified": 1797798047,
+        "narHash": "sha256-cxDnR8NMiSWfQKw0I5gUTrbdKHLgpVA5ll7w6O6WfIU=",
         "owner": "SpanishSyntax",
         "repo": "Prism",
-        "rev": "a1b137cbbe46d7d6dc427078966eb7b5a9b34e67",
+        "rev": "5b1717007e3b971c59ec1cf670b4d93aef6b5c5b",
         "type": "github"
       },
       "original": {
