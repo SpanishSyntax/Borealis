@@ -26,7 +26,7 @@
       lib = pkgs.lib;
 
       borealisPackage = pkgs.python3Packages.buildPythonApplication {
-        pname = "borealis-wallpaper";
+        pname = "borealis";
         version = "0.2.0";
         src = lib.cleanSource ./.;
         pyproject = true;
