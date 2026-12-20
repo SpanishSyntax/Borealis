@@ -9,6 +9,7 @@ from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 from borealis.catalog.store import CatalogEntry
 from borealis.config import Config
 from borealis.engine import BorealisEngine
+from borealis.policy import build_target_intent
 from borealis.targets import TargetDispatcher
 from borealis.ui import ui
 
@@ -109,10 +110,45 @@ def _group_tags_by_axis(tags: Sequence[str]) -> Dict[str, List[str]]:
     return grouped
 
 
+def score_catalog_entries(
+    engine: BorealisEngine,
+    entries: Sequence[CatalogEntry],
+    offline: bool = True,
+) -> Dict[Path, float]:
+    """Compute each entry's live final selection score using cached/local signals."""
+    if not entries:
+        return {}
+    context = engine.bus.collect(force=False, offline=offline)
+    intent = build_target_intent(
+        context=context,
+        mode=engine.config.policy_mode.lower(),
+        rules=engine.config.rules,
+        policy_cfg=engine.config.policy_config,
+        groups=engine.config.groups,
+        plugin_configs=engine.config.plugin_configs,
+    )
+    if not engine.target.supports_video():
+        intent.allow_video = False
+    ranked = engine.scorer.rank(entries, intent, exclude_path=None)
+    return {c.entry.path.resolve(): float(c.score) for c in ranked}
+
+
+def format_item_meta(entry: CatalogEntry, score: Optional[float] = None) -> str:
+    """Compact gray metadata: media type + final live score (plus weight only if non-default)."""
+    mtype = "VID" if entry.media_type == "video" else ("GIF" if entry.media_type == "gif" else "IMG")
+    parts = [mtype]
+    if score is not None:
+        parts.append(f"{score:.2f}")
+    if abs(entry.weight - 1.0) > 1e-3:
+        parts.append(f"×{entry.weight:.1f}")
+    return "  ".join(parts)
+
+
 def display_catalog_table(
     entries: Sequence[CatalogEntry],
     title: str = "BOREALIS CATALOG",
     current_path: Optional[Path] = None,
+    scores: Optional[Dict[Path, float]] = None,
     limit: int = 25,
 ) -> None:
     """Display a single Prism table of catalog entries (writes directly via ui.table)."""
@@ -121,18 +157,20 @@ def display_catalog_table(
     for e in entries[:limit]:
         marker = "★ " if cur_res and e.path.resolve() == cur_res else ""
         mtype = "VID" if e.media_type == "video" else ("GIF" if e.media_type == "gif" else "IMG")
+        sc = scores.get(e.path.resolve()) if scores else None
+        score_str = f"{sc:.2f}" if sc is not None else "—"
         rows.append(
             [
                 f"{marker}{e.path.name}",
                 mtype,
-                f"×{e.weight:.1f}",
+                score_str,
                 _format_tags_compact(list(e.tags), max_items=4),
             ]
         )
     header_title = f"{title} ({len(entries)} items{f', showing {limit}' if len(entries) > limit else ''})"
     if hasattr(ui, "table"):
         ui.table(
-            headers=["Wallpaper", "Type", "Weight", "Tags"],
+            headers=["Wallpaper", "Type", "Score", "Tags"],
             rows=rows,
             alignments=["left", "center", "right", "left"],
             title=header_title,
@@ -335,11 +373,13 @@ def _browse_catalog(
             )
             return
 
+        scores = score_catalog_entries(engine, entries, offline=True)
         cur_res = engine.current_path.resolve() if engine.current_path else None
         entries = sorted(
             entries,
             key=lambda e: (
                 0 if (cur_res and e.path.resolve() == cur_res) else 1,
+                -scores.get(e.path.resolve(), -1.0),
                 e.path.name.lower(),
             ),
         )
@@ -348,8 +388,7 @@ def _browse_catalog(
         for e in entries:
             is_cur = cur_res is not None and e.path.resolve() == cur_res
             prefix = "★ " if is_cur else ""
-            mtype = "VID" if e.media_type == "video" else ("GIF" if e.media_type == "gif" else "IMG")
-            desc = f"{mtype}  ×{e.weight:.1f}"
+            desc = format_item_meta(e, scores.get(e.path.resolve()))
             options.append((str(e.path), f"{prefix}{e.path.name}", desc))
 
         picked = _safe_searchbox(

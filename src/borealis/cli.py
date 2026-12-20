@@ -405,8 +405,13 @@ def main(argv: Optional[List[str]] = None) -> int:
             return 0
 
         if command == "list":
+            from borealis.interactive import display_catalog_table, score_catalog_entries
+
+            raw_entries = engine.catalog.list_entries()
+            scores = score_catalog_entries(engine, raw_entries, offline=True)
             entries = sorted(
-                engine.catalog.list_entries(), key=lambda e: e.path.name.lower()
+                raw_entries,
+                key=lambda e: (-scores.get(e.path.resolve(), -1.0), e.path.name.lower()),
             )
             if _is_structured():
                 _emit_structured(
@@ -417,6 +422,7 @@ def main(argv: Optional[List[str]] = None) -> int:
                                 "path": str(e.path),
                                 "name": e.path.name,
                                 "media_type": e.media_type,
+                                "score": scores.get(e.path.resolve()),
                                 "brightness": e.brightness,
                                 "warmth": e.warmth,
                                 "weight": e.weight,
@@ -432,11 +438,10 @@ def main(argv: Optional[List[str]] = None) -> int:
                     f"Catalog is empty. Put images/videos in {', '.join(str(d) for d in config.wallpaper_dirs)}."
                 )
                 return 0
-            from borealis.interactive import display_catalog_table
-
             display_catalog_table(
                 entries,
                 current_path=engine.current_path,
+                scores=scores,
                 limit=args.limit,
             )
             return 0
@@ -551,17 +556,22 @@ def main(argv: Optional[List[str]] = None) -> int:
             tag = args.item
             if not tag:
                 if sys.stdin.isatty() and not _is_structured():
-                    entries = sorted(
-                        engine.catalog.list_entries(), key=lambda e: e.path.name.lower()
-                    )
-                    if not entries:
+                    from borealis.interactive import format_item_meta, score_catalog_entries
+
+                    raw_entries = engine.catalog.list_entries()
+                    if not raw_entries:
                         ui.error("No wallpapers indexed.")
                         return 1
+                    scores = score_catalog_entries(engine, raw_entries, offline=True)
+                    entries = sorted(
+                        raw_entries,
+                        key=lambda e: (-scores.get(e.path.resolve(), -1.0), e.path.name.lower()),
+                    )
                     opts = [
                         (
                             str(e.path),
                             e.path.name,
-                            f"{'VID' if e.media_type == 'video' else ('GIF' if e.media_type == 'gif' else 'IMG')}  ×{e.weight:.1f}",
+                            format_item_meta(e, scores.get(e.path.resolve())),
                         )
                         for e in entries
                     ]
@@ -769,12 +779,14 @@ def main(argv: Optional[List[str]] = None) -> int:
             if not matches:
                 ui.warn(f"No wallpapers matched '{q}'.")
                 return 0
-            from borealis.interactive import display_catalog_table
+            from borealis.interactive import display_catalog_table, score_catalog_entries
 
+            scores = score_catalog_entries(engine, matches, offline=True)
             display_catalog_table(
                 matches,
                 title=f"SEARCH RESULTS: '{q}'",
                 current_path=engine.current_path,
+                scores=scores,
                 limit=args.limit,
             )
             return 0
