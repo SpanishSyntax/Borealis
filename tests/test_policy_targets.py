@@ -1,0 +1,251 @@
+"""Tests for policy merging, visual scoring, target dispatcher, and apply cooldown."""
+
+from __future__ import annotations
+
+import sys
+from pathlib import Path
+
+from PIL import Image
+
+from borealis.catalog.store import CatalogStore
+from borealis.config import Config
+from borealis.engine import BorealisEngine
+from borealis.policy import WallpaperScorer, build_target_intent
+from borealis.targets import StatePublisher, TargetDispatcher
+
+
+def _make_png(path: Path, color: tuple[int, int, int]) -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    Image.new("RGB", (160, 90), color=color).save(path, "PNG")
+    return path
+
+
+def test_mirror_vs_contrary_and_focus_policy():
+    ctx = {
+        "solar": {"elevation_deg": 12.0, "sin_elevation": 0.21, "estimated_lumens": 180.0, "is_day": True},
+        "weather": {"temperature": 2.0, "humidity": 88, "clouds": 95, "is_raining": True, "description": "Moderate rain"},
+        "air_quality": {"us_aqi": 130, "is_hazy": True},
+        "space": {"kp_index": 1.0, "is_storm": False},
+        "system": {"machine_stress": 0.8, "is_fatigued": False, "is_low_battery": False},
+        "desktop": {"is_fullscreen": False, "focus_active": False},
+        "music": {"is_playing": True, "palette": ["#ffaa33"], "genre": "ambient"},
+    }
+    mirror = build_target_intent(ctx, mode="mirror")
+    contrary = build_target_intent(ctx, mode="contrary")
+
+    assert mirror.mood == "rain"
+    assert contrary.mood == "cozy"
+    assert contrary.warmth > mirror.warmth
+    assert "#ffaa33" in mirror.palette
+
+    # Active focus session shifts mood to focus & lowers busyness
+    ctx_focus = dict(ctx)
+    ctx_focus["desktop"] = {"is_fullscreen": False, "focus_active": True, "focus_phase": "focus"}
+    focused = build_target_intent(ctx_focus, mode="adaptive")
+    assert focused.mood == "focus"
+    assert focused.busyness < mirror.busyness
+
+
+def test_fullscreen_triggers_pause():
+    ctx = {
+        "solar": {"elevation_deg": 30.0, "is_day": True, "estimated_lumens": 500.0},
+        "desktop": {"is_fullscreen": True},
+    }
+    intent = build_target_intent(ctx, mode="adaptive", policy_cfg={"pause_on_fullscreen": True})
+    assert intent.pause is True
+
+
+def test_scorer_matches_untagged_images_by_visual_vector(tmp_path: Path):
+    wp_dir = tmp_path / "untagged"
+    dark = _make_png(wp_dir / "a.png", (12, 18, 40))
+    bright_warm = _make_png(wp_dir / "b.png", (240, 175, 70))
+
+    store = CatalogStore(db_path=":memory:")
+    store.sync([wp_dir])
+    entries = store.list_entries()
+    scorer = WallpaperScorer(temperature=0.0)
+
+    night_intent = build_target_intent(
+        {"solar": {"elevation_deg": -25.0, "is_day": False, "estimated_lumens": 0.0}},
+        mode="adaptive",
+    )
+    picked_night = scorer.select(entries, night_intent, deterministic=True)
+    assert picked_night is not None
+    assert picked_night.entry.path == dark.resolve()
+
+    day_intent = build_target_intent(
+        {
+            "solar": {"elevation_deg": 55.0, "is_day": True, "estimated_lumens": 900.0},
+            "weather": {"temperature": 26.0, "humidity": 45, "clouds": 5},
+        },
+        mode="adaptive",
+    )
+    picked_day = scorer.select(entries, day_intent, deterministic=True)
+    assert picked_day is not None
+    assert picked_day.entry.path == bright_warm.resolve()
+    store.close()
+
+
+def test_target_dispatcher_safe_argv_and_state_publish(tmp_path: Path):
+    tricky = _make_png(tmp_path / "Stag_at_Sharkey's; Paris Day.png", (100, 120, 140))
+    out_file = tmp_path / "received.txt"
+    state_dir = tmp_path / "state"
+
+    dispatcher = TargetDispatcher(
+        name="command",
+        options={
+            "command": [
+                sys.executable,
+                "-c",
+                f"import sys, pathlib; pathlib.Path({str(out_file)!r}).write_text(sys.argv[1])",
+                "{path}",
+            ]
+        },
+        state_dir=state_dir,
+    )
+    ok = dispatcher.apply(tricky, payload={"mood": "high_noon"})
+    assert ok is True
+    assert out_file.read_text() == str(tricky.resolve())
+
+    pub = StatePublisher(state_dir=state_dir)
+    current = pub.read_current()
+    assert current is not None
+    assert current["wallpaper"] == str(tricky.resolve())
+    assert (state_dir / "current").is_symlink()
+
+
+def test_apply_cooldown_and_state_persistence(tmp_path: Path):
+    wp_dir = tmp_path / "walls"
+    _make_png(wp_dir / "cosmic_void" / "night1.png", (15, 20, 45))
+    _make_png(wp_dir / "cosmic_void" / "night2.png", (20, 25, 55))
+
+    cfg = Config(
+        {
+            "general": {
+                "target": "none",
+                "cooldown": 300,
+                "wallpaper_dirs": [str(wp_dir)],
+                "catalog_path": str(tmp_path / "cat.db"),
+                "state_dir": str(tmp_path / "state"),
+            },
+            "location": {"latitude": 52.0, "longitude": 4.35},
+            "plugins": {
+                "weather": {"enabled": False},
+                "air_quality": {"enabled": False},
+                "space": {"enabled": False},
+            },
+        }
+    )
+    engine = BorealisEngine(cfg)
+    try:
+        # First apply succeeds
+        r1 = engine.apply(offline=True)
+        assert r1["applied"] is True
+
+        # Second scheduled apply within cooldown is skipped
+        r2 = engine.apply(offline=True)
+        assert r2["status"] == "skipped"
+        assert "cooldown" in r2["reason"]
+
+        # Explicit next (force=True) bypasses cooldown
+        r3 = engine.apply(force=True, offline=True)
+        assert r3["applied"] is True
+        assert r3["wallpaper"] != r1["wallpaper"]
+
+        # Prev reverts back to r1
+        prev = engine.step_previous()
+        assert prev is not None
+        assert str(prev) == r1["wallpaper"]
+    finally:
+        engine.catalog.close()
+
+
+def test_group_arbitration_priority_clamp_and_signed_tag_veto(tmp_path: Path):
+    # 1. Context group uses 'priority': active focus session (pri=75) beats metal music (pri=62)
+    # 2. Wellbeing group uses 'clamp': fatigue imposes hard ceiling max_brightness=0.30, max_busyness=0.25
+    ctx = {
+        "solar": {"elevation_deg": 65.0, "is_day": True, "estimated_lumens": 950.0},
+        "weather": {"temperature": 25.0, "humidity": 40, "clouds": 0, "description": "Clear sky"},
+        "system": {"machine_stress": 0.2, "is_fatigued": True, "is_low_battery": False},
+        "desktop": {"is_fullscreen": False, "focus_active": True, "focus_phase": "focus"},
+        "music": {"is_playing": True, "palette": ["#ff0055"], "genre": "metal"},
+    }
+    intent = build_target_intent(ctx, mode="adaptive")
+
+    # Clamp bound strictly enforced despite high noon solar brightness (~0.72)
+    assert intent.brightness <= 0.30
+    assert intent.busyness <= 0.25
+    assert intent.mood == "focus"
+    # Priority arbitration in context group meant metal's palette did not leak over focus
+    assert "#ff0055" not in intent.palette
+    # Signed tag veto: dramatic is negative, calm is positive
+    assert intent.tags.get("calm", 0.0) > 0.0
+    assert intent.tags.get("dramatic", 0.0) < 0.0
+
+    # Verify scorer actively penalizes a 'dramatic' tagged image vs identical 'calm' image
+    wp_dir = tmp_path / "veto"
+    calm_img = _make_png(wp_dir / "calm" / "a.png", (60, 70, 80))
+    dramatic_img = _make_png(wp_dir / "dramatic" / "b.png", (60, 70, 80))
+    store = CatalogStore(db_path=":memory:")
+    store.sync([wp_dir])
+    scorer = WallpaperScorer(temperature=0.0)
+    ranked = scorer.rank(store.list_entries(), intent)
+    assert ranked[0].entry.path == calm_img.resolve()
+    assert ranked[0].score > ranked[1].score
+    assert ranked[1].breakdown["tags"] < 0.0
+    store.close()
+
+
+def test_custom_axis_weights_and_ast_score_formula(tmp_path: Path):
+    wp_dir = tmp_path / "formula"
+    dark = _make_png(wp_dir / "dark.png", (15, 15, 25))
+    bright = _make_png(wp_dir / "bright.png", (245, 245, 240))
+
+    store = CatalogStore(db_path=":memory:")
+    store.sync([wp_dir])
+    entries = store.list_entries()
+    night_intent = build_target_intent(
+        {"solar": {"elevation_deg": -20.0, "is_day": False}}, mode="adaptive"
+    )
+
+    # Custom formula that explicitly rewards high brightness overrides visual proximity
+    bright_bias = WallpaperScorer(
+        formula="brightness * 2.0",
+        temperature=0.0,
+    )
+    picked = bright_bias.select(entries, night_intent, deterministic=True)
+    assert picked is not None
+    assert picked.entry.path == bright.resolve()
+
+    # Custom axis weights putting 100% weight on brightness picks dark at night
+    dark_axis = WallpaperScorer(
+        axis_weights={"brightness": 1.0, "warmth": 0.0, "chroma": 0.0, "busyness": 0.0},
+        temperature=0.0,
+    )
+    picked2 = dark_axis.select(entries, night_intent, deterministic=True)
+    assert picked2 is not None
+    assert picked2.entry.path == dark.resolve()
+    store.close()
+
+
+def test_external_plugin_direct_intent_emission():
+    # External plugin directly emits an intent + hard ceiling without any [[rules]]
+    ctx = {
+        "solar": {"elevation_deg": 50.0, "is_day": True},
+        "biometrics": {
+            "online": True,
+            "intent": {
+                "mood": "recovery",
+                "priority": 88,
+                "max_brightness": 0.25,
+                "warmth": 0.7,
+                "tags": {"calm": 1.2, "dramatic": -0.9},
+            },
+        },
+    }
+    intent = build_target_intent(ctx, mode="adaptive")
+    assert intent.mood == "recovery"
+    assert intent.brightness <= 0.25
+    assert intent.tags.get("calm", 0.0) > 0.0
+    assert intent.tags.get("dramatic", 0.0) < 0.0
+    assert "external:biometrics" in intent.contributors

@@ -1,4 +1,4 @@
-"""Borealis - An atmospheric, astronomical, and space-weather dynamic wallpaper engine."""
+"""Borealis - Atmospheric, context-aware dynamic wallpaper decision engine."""
 
-__version__ = "0.1.0"
+__version__ = "0.2.0"
 __app_name__ = "borealis"

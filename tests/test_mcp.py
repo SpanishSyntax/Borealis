@@ -1,4 +1,4 @@
-"""Unit tests for Borealis Model Context Protocol (MCP) server."""
+"""Unit tests for Borealis v0.2 Model Context Protocol (MCP) server."""
 
 from __future__ import annotations
 
@@ -34,6 +34,11 @@ def test_mcp_tools_list() -> None:
     tools = resp["result"]["tools"]
     tool_names = [t["name"] for t in tools]
     assert "borealis_status" in tool_names
+    assert "borealis_pick" in tool_names
+    assert "borealis_apply" in tool_names
+    assert "borealis_explain" in tool_names
+    assert "borealis_search" in tool_names
+    assert "borealis_plugins" in tool_names
 
 
 def test_mcp_ping() -> None:
@@ -52,8 +57,8 @@ def test_mcp_unknown_method() -> None:
     assert resp["error"]["code"] == -32601
 
 
-def test_execute_borealis_status() -> None:
-    res = execute_tool("borealis_status", {"force": False})
+def test_execute_borealis_status_offline() -> None:
+    res = execute_tool("borealis_status", {"offline": True})
     assert res["status"] == "ok"
     assert "timestamp" in res
     assert "mood" in res
@@ -77,7 +82,7 @@ def test_mcp_tools_call_handler() -> None:
         "method": "tools/call",
         "params": {
             "name": "borealis_status",
-            "arguments": {"force": False},
+            "arguments": {"offline": True},
         },
     }
     resp = server.handle_request(req)

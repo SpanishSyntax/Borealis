@@ -1,194 +1,101 @@
 # Configuration Guide
 
-Borealis is configured declaratively via `borealis.toml` or Nix Home Manager modules.
+Borealis searches for `borealis.toml` in `./borealis.toml`, `$XDG_CONFIG_HOME/borealis/borealis.toml`, `~/.config/borealis/borealis.toml`, and `/etc/borealis/borealis.toml`.
 
----
-
-## borealis.toml Reference
-
-The primary configuration file resides at `~/.config/borealis/borealis.toml`.
+## `borealis.toml` Reference
 
 ```toml
 [general]
-# Target wallpaper daemon: "awww", "swww", "hyprpaper", or "command"
-backend = "awww"
-
-# Wallpaper rotation interval within current mood (seconds)
-interval = 20
-
-# Telemetry polling interval for weather and solar position (seconds)
-telemetry_interval = 900
-
-# Number of recently shown wallpapers to remember to prevent repeats
-history_size = 10
-
-# Primary directory to search for wallpapers
-# wallpaper_dir = "~/.local/share/wallpapers"
+target = "auto"             # auto | caelestia | awww | swww | hyprpaper | command | none
+policy = "adaptive"         # adaptive | mirror | contrary | palette
+cooldown = 120              # min seconds between automatic `borealis apply` switches
+telemetry_interval = 900    # default network plugin TTL
+include_videos = true       # index .mp4/.webm/.mkv/.mov (auto-skipped on non-video targets)
+# wallpaper_dirs = ["~/Pictures/Wallpapers"]
 
 [location]
-# Manual geolocation coordinates (defaults to automatic IP-based lookup if omitted)
-# latitude = 52.3676
-# longitude = 4.9041
+# latitude = 52.0116
+# longitude = 4.3571
 
-[backend]
-# Backend transition styling (used by swww / awww)
-transition_type = "simple"
+[target]
+transition_type = "fade"
 transition_step = 90
-
-# Command template when backend = "command"
-# command_template = "feh --bg-fill {path}"
+no_smart = false            # for caelestia: skip automatic light/dark scheme flip
+# command = ["swaybg", "-i", "{path}", "-m", "fill"]
 ```
 
----
+## Groups & Formula Tuning
 
-## Home Manager Module Options
+```toml
+[policy]
+mode = "adaptive"
+pause_on_fullscreen = true
+music_palette_echo = true
+visual_weight = 0.60
+tag_weight = 0.25
+palette_weight = 0.15
+temperature = 0.12
+top_k = 8
+recency_half_life = 3600
+# palette = ["#1e1e2e", "#89b4fa", "#cba6f7"]
+# formula = "(0.60 * visual + 0.25 * tags + 0.15 * palette + aspect) * weight - recency"
 
-The Home Manager Flake module exposes typed options under `services.borealis`:
+[policy.axes]
+brightness = 0.38
+warmth = 0.28
+chroma = 0.18
+busyness = 0.16
 
-| Option | Type | Default | Description |
-| :--- | :--- | :--- | :--- |
-| `services.borealis.enable` | boolean | `false` | Enables the Borealis background daemon and systemd user unit. |
-| `services.borealis.backend` | enum: `["awww", "swww", "hyprpaper", "command"]` | `"awww"` | Wallpaper rendering backend to manage. |
-| `services.borealis.interval` | integer | `20` | Wallpaper change interval in seconds. |
-| `services.borealis.telemetryInterval` | integer | `900` | Atmospheric telemetry polling interval in seconds. |
-| `services.borealis.includeDefaultWallpapers` | boolean | `true` | Downloads and indexes the curated 400 MB art pack from GitHub Releases. |
-| `services.borealis.wallpaperDir` | null or path/string | `null` | Primary local wallpaper folder to index. |
-| `services.borealis.extraWallpaperDirs` | list of path/string | `[]` | Additional directories to pool into the wallpaper index. |
-| `services.borealis.settings` | attribute set (TOML) | `{}` | Declarative overrides serialized into `~/.config/borealis/borealis.toml`. |
+[groups.environment]
+members = ["solar", "weather", "air_quality", "space", "lunar"]
+weight = 1.0
+arbitration = "blend"
 
----
+[groups.context]
+members = ["desktop", "music"]
+weight = 0.85
+arbitration = "priority"
 
-## Declarative Rule Syntax
+[groups.wellbeing]
+members = ["system"]
+weight = 1.0
+arbitration = "clamp"
+```
 
-Rules are evaluated in descending order of `priority`. The first rule whose `when` condition evaluates to `true` selects the active mood.
+Available variables inside `[policy] formula`:
+`visual`, `tags`, `palette`, `recency`, `weight`, `aspect`, `brightness`, `warmth`, `chroma`, `busyness`, `width`, `height`, `aspect_ratio`, `target_brightness`, `target_warmth`, `target_chroma`, `target_busyness`, plus `min`, `max`, `abs`, `round`, `math.*`.
+
+## External Script Plugins
+
+Any executable printing a JSON object on stdout can be plugged in:
+
+```toml
+[[plugins.external]]
+name = "biometrics"
+command = ["my-hrv-script", "--json"]
+interval = 300
+# replace = false   # set true to intentionally replace a built-in plugin of the same name
+```
+
+An external plugin can either emit raw fields for `[[rules]]`, **or** directly emit an `"intent"` object (or top-level `brightness`, `warmth`, `chroma`, `busyness`, `max_brightness`, `max_busyness`, `palette`, `tags`, `mood`, `pause`) to participate natively in `[groups.*]` arbitration with zero rules required.
+
+## Optional Declarative Rules
+
+`[[rules]]` default to empty (`[]`) and run at highest priority (`95`) when present:
 
 ```toml
 [[rules]]
-name = "geomagnetic_storm"
-priority = 100
-when = "space.kp_index >= 5 and random() > 0.2"
-mood = "wildcard_anomaly"
-description = "High-energy auroral displays during solar storms"
-
-[[rules]]
-name = "astronomical_night"
-priority = 90
-when = "solar.elevation_deg < -6 or solar.phase == 'astronomical_night'"
-mood = "cosmic_void"
-description = "Deep night sky after evening twilight"
-
-[[rules]]
-name = "crepuscular_twilight"
-priority = 80
-when = "solar.is_crepuscular or (0.0 <= solar.sin_elevation < 0.16)"
-mood = "crepuscular"
-description = "Golden hour and twilight around dawn and dusk"
-
-[[rules]]
-name = "heavy_soup_freezing"
-priority = 70
-when = "weather.humidity > 75 and weather.temperature < 8"
-mood = "winter_gothic"
-description = "Freezing fog and heavy winter moisture"
-
-[[rules]]
-name = "heavy_soup_sweltering"
-priority = 69
-when = "weather.humidity > 75 and weather.temperature > 22"
-mood = "heavy_mist"
-description = "Heavy tropical moisture or summer downpours"
-
-[[rules]]
-name = "heavy_soup_mild"
-priority = 68
-when = "weather.humidity > 75 or weather.is_raining"
-mood = "pastoral_rain"
-description = "Rainy or wet temperate weather"
-
-[[rules]]
-name = "blinding_dry_freezing"
-priority = 65
-when = "solar.estimated_lumens > 600 and weather.humidity < 40 and weather.temperature < 8"
-mood = "glacial_stark"
-description = "Crisp, blinding sunlight on cold dry air"
-
-[[rules]]
-name = "blinding_dry_sweltering"
-priority = 64
-when = "solar.estimated_lumens > 600 and weather.humidity < 40 and weather.temperature > 22"
-mood = "crisp_sharp"
-description = "Arid, intense sunlight"
-
-[[rules]]
-name = "blinding_comfortable_sweltering"
-priority = 63
-when = "solar.estimated_lumens > 600 and weather.temperature > 20"
-mood = "pastoral_sun"
-description = "Brilliant, warm sunny afternoon"
-
-[[rules]]
-name = "dim_freezing"
-priority = 50
-when = "solar.estimated_lumens < 250 and weather.temperature < 8"
-mood = "cozy_hearth"
-description = "Cold, dim overcast winter day"
-
-[[rules]]
-name = "dim_general"
-priority = 40
-when = "solar.estimated_lumens < 250"
-mood = "nebula_diffuse"
-description = "Diffuse daytime cloud canopy"
+name = "late_night_coding"
+priority = 95
+when = "desktop.active_app == 'kitty' and system.hour >= 23"
+mood = "focus"
+brightness = 0.15
+busyness = 0.15
+tags = ["minimal", "dark"]
 ```
 
----
+## Home Manager & NixOS
 
-## Rule Context Variables
-
-The following telemetry values are available within `when` expressions:
-
-### Solar & Ephemerides (`solar.*`)
-
-| Variable | Type | Description |
-| :--- | :--- | :--- |
-| `solar.elevation_deg` | float | Sun angle above local horizon in degrees (negative at night). |
-| `solar.sin_elevation` | float | Sine of elevation angle ($-1.0$ to $1.0$). |
-| `solar.estimated_lumens` | float | Calculated ground lumens attenuated by cloud cover ($0.0$ to $1000.0$). |
-| `solar.phase` | string | Current phase: `"night"`, `"astronomical_night"`, `"nautical_twilight"`, `"civil_twilight"`, `"crepuscular"`, `"day"`. |
-| `solar.is_day` | boolean | `true` when elevation angle is greater than $0^\circ$. |
-| `solar.is_crepuscular` | boolean | `true` during golden hour and twilight transitions. |
-
-### Space Weather (`space.*`)
-
-| Variable | Type | Description |
-| :--- | :--- | :--- |
-| `space.kp_index` | float | Planetary geomagnetic disturbance index ($0.0$ to $9.0$). |
-| `space.is_storm` | boolean | `true` when $\text{Kp} \ge 5.0$. |
-| `space.activity` | string | Qualitative description: `"quiet"`, `"unsettled"`, `"active"`, `"minor_storm"`, `"severe_storm"`. |
-
-### Terrestrial Weather (`weather.*`)
-
-| Variable | Type | Description |
-| :--- | :--- | :--- |
-| `weather.temperature` | float | Ambient air temperature in degrees Celsius (°C). |
-| `weather.humidity` | float | Relative humidity percentage ($0$ to $100$). |
-| `weather.clouds` | float | Cloud canopy coverage percentage ($0$ to $100$). |
-| `weather.precipitation_mm` | float | Precipitation rate in millimeters. |
-| `weather.is_raining` | boolean | `true` if liquid precipitation is detected. |
-| `weather.is_snowing` | boolean | `true` if frozen precipitation is detected. |
-| `weather.is_foggy` | boolean | `true` if visibility is obscured by fog or mist. |
-
-### Host & Temporal State (`system.*`)
-
-| Variable | Type | Description |
-| :--- | :--- | :--- |
-| `system.hour` | integer | Local time hour ($0$ to $23$). |
-| `system.minute` | integer | Local time minute ($0$ to $59$). |
-| `system.weekday` | string | Day of the week: `"monday"` through `"sunday"`. |
-| `system.season` | string | Current astronomical season: `"winter"`, `"spring"`, `"summer"`, `"autumn"`. |
-| `system.battery_percent` | integer | Battery charge level ($0$ to $100$). |
-| `system.is_charging` | boolean | `true` if AC power is connected and battery is charging. |
-
-### Mathematical Functions
-
-Expressions support standard Python numeric functions: `min(a, b)`, `max(a, b)`, `abs(x)`, `round(x)`, and `random()` (returns float in $[0.0, 1.0)$).
+In Frost (`frost.home.desktop.tools.borealis`):
+- Set `manageConfig = true` to symlink `~/.config/borealis` out-of-store via `mkSource` so `borealis plugins toggle` / `policy` / `target` edit your live dotfile directly.
+- Set `timer = { enable = true; interval = "10m"; }` for zero-idle-RAM systemd scheduling (with UWSM `EnvironmentFile = "-%t/uwsm/env_session.conf"`).

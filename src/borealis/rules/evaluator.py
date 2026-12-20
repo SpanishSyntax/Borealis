@@ -1,12 +1,19 @@
-"""Rule evaluator: evaluates declarative condition expressions against telemetry context."""
+"""Safe AST rule evaluator for optional user-defined Borealis rules."""
 
+from __future__ import annotations
+
+import ast
+import logging
 import math
+import operator
 import random
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional
+
+logger = logging.getLogger("borealis.rules")
 
 
 class AttrDict(dict):
-    """Dictionary subclass that allows attribute-style access (e.g. obj.key)."""
+    """Dictionary subclass that allows safe attribute-style access (e.g. solar.elevation_deg)."""
 
     def __getattr__(self, name: str) -> Any:
         try:
@@ -26,8 +33,143 @@ class AttrDict(dict):
         return val
 
 
+_BIN_OPS: Dict[type, Callable[[Any, Any], Any]] = {
+    ast.Add: operator.add,
+    ast.Sub: operator.sub,
+    ast.Mult: operator.mul,
+    ast.Div: operator.truediv,
+    ast.FloorDiv: operator.floordiv,
+    ast.Mod: operator.mod,
+    ast.Pow: operator.pow,
+}
+
+_UNARY_OPS: Dict[type, Callable[[Any], Any]] = {
+    ast.UAdd: operator.pos,
+    ast.USub: operator.neg,
+    ast.Not: operator.not_,
+}
+
+_CMP_OPS: Dict[type, Callable[[Any, Any], bool]] = {
+    ast.Eq: operator.eq,
+    ast.NotEq: operator.ne,
+    ast.Lt: operator.lt,
+    ast.LtE: operator.le,
+    ast.Gt: operator.gt,
+    ast.GtE: operator.ge,
+    ast.In: lambda a, b: a in b,
+    ast.NotIn: lambda a, b: a not in b,
+    ast.Is: operator.is_,
+    ast.IsNot: operator.is_not,
+}
+
+_SAFE_FUNCS: Dict[str, Callable[..., Any]] = {
+    "random": random.random,
+    "min": min,
+    "max": max,
+    "abs": abs,
+    "round": round,
+    "len": len,
+    "lower": lambda s: str(s).lower(),
+}
+
+
+def safe_eval_expr(expr: str, env: Dict[str, Any]) -> Any:
+    """Safely evaluate a boolean/arithmetic rule expression without Python eval()."""
+    tree = ast.parse(expr, mode="eval")
+
+    def _eval(node: ast.AST) -> Any:
+        if isinstance(node, ast.Expression):
+            return _eval(node.body)
+        if isinstance(node, ast.Constant):
+            return node.value
+        if isinstance(node, ast.Name):
+            if node.id in env:
+                return env[node.id]
+            if node.id in _SAFE_FUNCS:
+                return _SAFE_FUNCS[node.id]
+            return None
+        if isinstance(node, ast.Attribute):
+            if node.attr.startswith("_"):
+                raise ValueError(f"Disallowed attribute access: {node.attr}")
+            obj = _eval(node.value)
+            if obj is None:
+                return None
+            if isinstance(obj, dict):
+                val = obj.get(node.attr)
+                return AttrDict(val) if isinstance(val, dict) else val
+            if obj is math and hasattr(math, node.attr):
+                return getattr(math, node.attr)
+            raise ValueError(f"Disallowed attribute on {type(obj).__name__}: {node.attr}")
+        if isinstance(node, ast.Subscript):
+            obj = _eval(node.value)
+            key = _eval(node.slice)
+            return obj[key] if obj is not None else None
+        if isinstance(node, ast.BoolOp):
+            if isinstance(node.op, ast.And):
+                res: Any = True
+                for v in node.values:
+                    res = _eval(v)
+                    if not res:
+                        return res
+                return res
+            if isinstance(node.op, ast.Or):
+                res = False
+                for v in node.values:
+                    res = _eval(v)
+                    if res:
+                        return res
+                return res
+        if isinstance(node, ast.UnaryOp):
+            fn = _UNARY_OPS.get(type(node.op))
+            if fn is None:
+                raise ValueError(f"Unsupported unary op: {type(node.op).__name__}")
+            return fn(_eval(node.operand))
+        if isinstance(node, ast.BinOp):
+            fn = _BIN_OPS.get(type(node.op))
+            if fn is None:
+                raise ValueError(f"Unsupported binary op: {type(node.op).__name__}")
+            return fn(_eval(node.left), _eval(node.right))
+        if isinstance(node, ast.Compare):
+            left = _eval(node.left)
+            for op_node, comp in zip(node.ops, node.comparators):
+                right = _eval(comp)
+                fn = _CMP_OPS.get(type(op_node))
+                if fn is None:
+                    raise ValueError(f"Unsupported compare op: {type(op_node).__name__}")
+                if left is None or right is None:
+                    if isinstance(op_node, (ast.Eq, ast.Is)):
+                        ok = left is right
+                    elif isinstance(op_node, (ast.NotEq, ast.IsNot)):
+                        ok = left is not right
+                    else:
+                        return False
+                else:
+                    ok = fn(left, right)
+                if not ok:
+                    return False
+                left = right
+            return True
+        if isinstance(node, ast.Call):
+            fn = _eval(node.func)
+            if not callable(fn):
+                raise ValueError("Attempted to call non-callable in rule expression")
+            args = [_eval(a) for a in node.args]
+            return fn(*args)
+        if isinstance(node, ast.List):
+            return [_eval(el) for el in node.elts]
+        if isinstance(node, ast.Tuple):
+            return tuple(_eval(el) for el in node.elts)
+        if isinstance(node, ast.Set):
+            return {_eval(el) for el in node.elts}
+        if isinstance(node, ast.IfExp):
+            return _eval(node.body) if _eval(node.test) else _eval(node.orelse)
+        raise ValueError(f"Unsupported expression node: {type(node).__name__}")
+
+    return _eval(tree)
+
+
 class Rule:
-    """Represents a single configurable decision-making rule."""
+    """User-defined decision override rule with optional OKLab visual hints."""
 
     def __init__(
         self,
@@ -38,6 +180,11 @@ class Rule:
         tags: Optional[List[str]] = None,
         weight: float = 1.0,
         description: str = "",
+        brightness: Optional[float] = None,
+        warmth: Optional[float] = None,
+        chroma: Optional[float] = None,
+        busyness: Optional[float] = None,
+        palette: Optional[List[str]] = None,
     ) -> None:
         self.name = name
         self.when = when
@@ -46,126 +193,55 @@ class Rule:
         self.tags = tags or [mood]
         self.weight = weight
         self.description = description
+        self.brightness = brightness
+        self.warmth = warmth
+        self.chroma = chroma
+        self.busyness = busyness
+        self.palette = list(palette) if palette else []
 
     def __repr__(self) -> str:
         return f"<Rule {self.name} (pri={self.priority}) -> {self.mood}>"
 
 
 class RuleEvaluator:
-    """Evaluates rules against collected telemetry context with priority and fallback."""
+    """Evaluates optional user-defined [[rules]] safely in priority order."""
 
     def __init__(self, rules: Optional[List[Rule]] = None) -> None:
         self.rules = sorted(rules or [], key=lambda r: r.priority, reverse=True)
 
-    def evaluate(
-        self, context: Dict[str, Any]
-    ) -> Tuple[str, List[str], Optional[Rule]]:
-        """Evaluate rules in order of priority.
+    def _build_env(self, context: Dict[str, Any]) -> Dict[str, Any]:
+        env: Dict[str, Any] = {"math": math}
+        for key, value in context.items():
+            env[key] = AttrDict(value) if isinstance(value, dict) else value
+        for expected in (
+            "location",
+            "solar",
+            "lunar",
+            "weather",
+            "air_quality",
+            "space",
+            "system",
+            "desktop",
+            "music",
+        ):
+            env.setdefault(expected, AttrDict({}))
+        return env
 
-        Returns (mood, tags, matched_rule). If no rule matches, uses the 3D default matrix.
-        """
-        # Build safe evaluation context
-        safe_eval_env = {
-            "__builtins__": {},
-            "random": random.random,
-            "min": min,
-            "max": max,
-            "abs": abs,
-            "round": round,
-            "math": math,
-            "location": AttrDict(context.get("location", {})),
-            "solar": AttrDict(context.get("solar", {})),
-            "weather": AttrDict(context.get("weather", {})),
-            "space": AttrDict(context.get("space", {})),
-            "system": AttrDict(context.get("system", {})),
-        }
-
-        # Check configured rules in priority order
+    def match_rules(self, context: Dict[str, Any]) -> List[Rule]:
+        """Return all user rules matching context in descending priority order."""
+        env = self._build_env(context)
+        matched: List[Rule] = []
         for rule in self.rules:
             try:
-                res = eval(rule.when, safe_eval_env)
-                if bool(res):
-                    return rule.mood, rule.tags, rule
-            except Exception:
-                # Silently ignore evaluation errors on malformed rule
-                continue
+                if bool(safe_eval_expr(rule.when, env)):
+                    matched.append(rule)
+            except Exception as exc:
+                logger.warning(
+                    "Rule '%s' failed to evaluate (%s): %s", rule.name, rule.when, exc
+                )
+        return matched
 
-        # Fallback to the classic Atmospheric 3D Matrix
-        mood, tags = self._evaluate_default_matrix(context)
-        return mood, tags, None
-
-    def _evaluate_default_matrix(
-        self, context: Dict[str, Any]
-    ) -> Tuple[str, List[str]]:
-        """Classic 3D environmental mood classification fallback."""
-        solar = context.get("solar", {})
-        weather = context.get("weather", {})
-        space = context.get("space", {})
-
-        # 1. Geomagnetic anomaly override
-        kp = float(space.get("kp_index", 0))
-        if kp >= 5.0 and random.random() > 0.2:
-            return "wildcard_anomaly", ["wildcard_anomaly", "geomagnetic"]
-
-        # 2. Astronomical night
-        lumens = float(solar.get("estimated_lumens", 0))
-        if lumens <= 0.0 or not solar.get("is_day", True):
-            return "cosmic_void", ["cosmic_void", "night"]
-
-        # 3. Crepuscular twilight
-        sin_elev = float(solar.get("sin_elevation", 0))
-        if 0.0 < sin_elev < 0.16:
-            return "crepuscular", ["crepuscular", "twilight", "golden_hour"]
-
-        # 4. 3D Atmospheric Vector Buckets
-        if lumens < 250:
-            lum_bucket = "dim"
-        elif lumens > 600:
-            lum_bucket = "blinding"
-        else:
-            lum_bucket = "muted"
-
-        humidity = float(weather.get("humidity", 50))
-        if humidity < 40:
-            hum_bucket = "dry"
-        elif humidity > 75:
-            hum_bucket = "soup"
-        else:
-            hum_bucket = "comfortable"
-
-        temp = float(weather.get("temperature", 15))
-        if temp < 8:
-            temp_bucket = "freezing"
-        elif temp > 22:
-            temp_bucket = "sweltering"
-        else:
-            temp_bucket = "mild"
-
-        vec = f"{lum_bucket}_{hum_bucket}_{temp_bucket}"
-
-        # Non-linear matrix routing
-        if vec == "blinding_dry_freezing":
-            return "glacial_stark", ["glacial_stark", "cold", "bright"]
-        if vec == "blinding_dry_sweltering":
-            return "crisp_sharp", ["crisp_sharp", "bright"]
-        if vec == "blinding_comfortable_sweltering":
-            return "pastoral_sun", ["pastoral_sun", "bright", "warm"]
-
-        if hum_bucket == "soup":
-            if temp_bucket == "freezing":
-                return "winter_gothic", ["winter_gothic", "gloomy", "cold"]
-            if temp_bucket == "sweltering":
-                return "heavy_mist", ["heavy_mist", "fog", "humid"]
-            return "pastoral_rain", ["pastoral_rain", "rain"]
-
-        if hum_bucket == "dry":
-            return "geometric_clarity", ["geometric_clarity", "dry"]
-
-        if lum_bucket == "dim":
-            if temp_bucket == "freezing":
-                return "cozy_hearth", ["cozy_hearth", "cold", "indoor"]
-            if temp_bucket == "sweltering":
-                return "melancholic_tempest", ["melancholic_tempest", "storm"]
-            return "nebula_diffuse", ["nebula_diffuse", "dim"]
-
-        return "high_noon", ["high_noon", "daylight"]
+    def evaluate(self, context: Dict[str, Any]) -> Optional[Rule]:
+        """Return highest-priority matching user rule, or None."""
+        matched = self.match_rules(context)
+        return matched[0] if matched else None

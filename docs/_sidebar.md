@@ -4,24 +4,24 @@
   - [Nix & Home Manager](getting-started.md#nix--home-manager-setup)
   - [Quick Start](getting-started.md#quick-start)
 
-- **Architecture & Foundations**
-  - [The Lore](architecture.md#why-borealis)
-  - [Telemetry Pipeline](architecture.md#telemetry-sensing-pipeline)
-  - [Astronomical Engine](architecture.md#astronomical-mechanics--solar-phases)
-  - [Space Weather Integration](architecture.md#space-weather--geomagnetic-storms)
-  - [Declarative Rule Engine](architecture.md#rule-engine-architecture)
-  - [Display Backends](architecture.md#display-backends)
+- **Architecture**
+  - [Pipeline Overview](architecture.md#pipeline-overview)
+  - [Signal Plugins & TTL Cache](architecture.md#signal-plugins--ttl-cache)
+  - [Groups & Arbitration](architecture.md#criterion-groups--arbitration)
+  - [OKLab & 5-Frame Video Catalog](architecture.md#oklab--5-frame-video-catalog)
+  - [Scoring & Custom Formulas](architecture.md#scoring--custom-formulas)
+  - [Output Targets](architecture.md#output-targets)
 
-- **Configuration Guide**
+- **Configuration**
   - [borealis.toml Reference](configuration.md#borealistoml-reference)
-  - [Home Manager Module Options](configuration.md#home-manager-module-options)
-  - [NixOS System Module](configuration.md#nixos-system-module)
-  - [Rule Syntax & Expressions](configuration.md#declarative-rule-syntax)
-  - [Available Context Variables](configuration.md#rule-context-variables)
+  - [Groups & Formula Tuning](configuration.md#groups--formula-tuning)
+  - [External Script Plugins](configuration.md#external-script-plugins)
+  - [Optional Declarative Rules](configuration.md#optional-declarative-rules)
+  - [Home Manager & NixOS](configuration.md#home-manager--nixos)
 
 - **CLI & Operations**
   - [CLI Commands](usage.md#cli-commands)
   - [Options Reference](usage.md#options-reference)
-  - [Diagnostic Dashboard](usage.md#live-telemetry-dashboard)
-  - [Wallpaper Tagging Strategies](usage.md#wallpaper-indexing-strategies)
-  - [Daemon Operation Recipes](usage.md#daemon-operation-recipes)
+  - [Explain & Diagnostics](usage.md#explain--diagnostics)
+  - [Metadata & Sidecars](usage.md#metadata--sidecars)
+  - [Scheduling Recipes](usage.md#scheduling-recipes)

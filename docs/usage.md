@@ -1,162 +1,88 @@
-# CLI & Operations Reference
-
-This guide covers operational commands, debugging recipes, and wallpaper indexing workflows for Borealis.
-
----
+# CLI & Operations
 
 ## CLI Commands
 
-The `borealis` executable provides several execution modes:
-
-```bash
-# Display live telemetry dashboard (default when run without arguments)
-borealis status
-
-# Apply a wallpaper from a specific mood or tag immediately
-borealis set cosmic_void
-
-# Point set directly to an image file
-borealis set ~/Pictures/nordic_fjord.jpg
-
-# Evaluate atmospheric telemetry, apply wallpaper once, and exit
-borealis once
-
-# Run dry-run evaluation and output calculated values without applying
-borealis dry-run
-
-# List all discovered wallpaper tags and indexed counts
-borealis list-tags
-
-# Launch continuous background daemon
-borealis run
-```
-
----
+| Command | Description |
+|---|---|
+| `borealis` / `status` | Live telemetry & scoring dashboard |
+| `borealis apply [--force]` | Smart rotation step for timers/cron (respects `pause`, `pin`, fullscreen, `cooldown`) |
+| `borealis pick [--path]` | Evaluate & pick without applying (`--path` prints bare path for scripts) |
+| `borealis next [-q QUERY]` | Immediately switch to the next scored wallpaper (bypasses cooldown/pause) |
+| `borealis prev` | Revert to the previous wallpaper in SQLite history |
+| `borealis set [item] [--pin]` | Apply a specific file path, tag, mood, or FTS5 search query |
+| `borealis pause` / `resume` | Pause or resume automatic `apply` (persisted in SQLite) |
+| `borealis pin [item]` / `unpin` | Lock current or specified wallpaper until unpinned |
+| `borealis plugins [subcmd]` | `list` \| `toggle` (Prism UI) \| `enable <p>` \| `disable <p>` \| `interval <p> <sec>` |
+| `borealis policy [mode]` | Inspect or pick policy (`adaptive`, `mirror`, `contrary`, `palette`) |
+| `borealis target [name]` | Inspect or pick target (`auto`, `caelestia`, `awww`, `swww`, `hyprpaper`, `command`, `none`) |
+| `borealis explain [-n TOP]` | Inspect merged target vector, clamp bounds, signed tags, and top-N score breakdowns |
+| `borealis search <query>` | Full-text search across catalog with OKLab brightness, warmth, and palette |
+| `borealis tags` | List indexed tags & asset counts |
+| `borealis index [--force]` | Sync SQLite visual & 5-frame video/GIF catalog |
+| `borealis mcp` | Run Model Context Protocol (MCP) stdio server |
 
 ## Options Reference
 
-| Flag | Argument | Description |
-| :--- | :--- | :--- |
-| `-c`, `--config` | `<path>` | Explicit path to `borealis.toml` configuration file |
-| `-d`, `--wallpaper-dir` | `<dir>` | Path to wallpapers directory (can be specified multiple times) |
-| `-b`, `--backend` | `name` | Override display backend (`awww`, `swww`, `hyprpaper`, `command`) |
-| `-v`, `--verbose` | None | Enable verbose debug logging output |
-| `-A`, `--agent` | None | Compact, machine-friendly plain text output format |
-| `--json` | None | Emits structured JSON output (ideal for scripting and bar widgets) |
-| `--color` | `mode` | Terminal ANSI color mode: `auto`, `always`, or `never` |
-| `-h`, `--help` | None | Print command line help documentation |
-| `-V`, `--version` | None | Display version information |
+- `-c, --config PATH`: Explicit `borealis.toml` path
+- `-d, --dir DIR`: Wallpaper directory to index (repeatable)
+- `-t, --target NAME`: Override output target
+- `-p, --policy MODE`: Override policy mode
+- `--offline`: Skip network plugins (use cached/local signals)
+- `--json` / `-A, --agent`: Structured machine/agent output
+- `-v, --verbose`: Debug logging
 
----
+## Explain & Diagnostics
 
-## Live Telemetry Dashboard
-
-Running `borealis status` renders an instant diagnostic breakdown of environmental conditions:
-
-```text
-========================================================================
- BOREALIS TELEMETRY DASHBOARD | 2026-11-11 02:30:00
-========================================================================
-  Geographic Origin         : Oslo, Norway (LAT: 59.91, LON: 10.75)
-  Solar Elevation           : -32.14° (astronomical_night)
-  Atmospheric Lumens        : 0.0 lm (sin_elev: -0.532)
-------------------------------------------------------------------------
-  Thermal State             : -2°C (Clear)
-  Moisture Content          : 74% (Rain: False)
-  Cloud Canopy              : 12%
-  Geomagnetic Scale         : Kp-Index 2.3 (quiet)
-------------------------------------------------------------------------
-  Local Temporal State      : Wednesday 02:30 (autumn)
-  Battery Telemetry         : 100% (AC Connected)
-------------------------------------------------------------------------
-  ACTIVE MOOD VECTOR        : cosmic_void (tags: cosmic_void, night)
-  Decision Origin           : Matched Rule 'astronomical_night'
-  Candidate Wallpaper       : Caspar_David_Friedrich_Abtei.jpg
-  Wallpaper Library         : 142 assets indexed from /home/user/Pictures/Wallpapers
-========================================================================
-```
-
-### Scripting with JSON Output
-
-Combine `--json` with `jq` to integrate Borealis state into Waybar, Eww, or desktop widgets:
+Use `borealis explain` when tuning `[groups.*]`, `[policy.axes]`, or `[policy] formula`:
 
 ```bash
-borealis status --json | jq '{mood: .active_mood, rule: .matched_rule, kp: .space.kp_index}'
+borealis explain -n 10
+borealis explain --policy contrary --json
 ```
 
----
+## Metadata & Sidecars
 
-## Wallpaper Indexing Strategies
+Borealis reads metadata cleanly without filename hacks:
+1. **Per-file JSON sidecar** (`<file>.json` or `<stem>.borealis.json`): `{"tags": [...], "artist": "...", "source": "...", "weight": 1.2}`.
+2. **Directory manifest** (`wallpapers.toml` or `manifest.toml`).
+3. **Subfolder names** as lightweight tags.
 
-Borealis pools wallpapers from multiple directories while supporting three simultaneous metadata methods:
+## Scheduling Recipes
 
-### 1. Bracketed Filename Tags
+### Systemd User Timer (Arch / NixOS / Fedora)
 
-Add bracketed comma-separated tags directly to image filenames:
+`~/.config/systemd/user/borealis.service`:
+```ini
+[Unit]
+Description=Borealis Atmospheric Wallpaper Apply
+After=graphical-session.target caelestia.service
+ConditionEnvironment=!XDG_CURRENT_DESKTOP=GNOME
 
-```text
-pictures/wallpapers/
-├── arctic_tundra[glacial_stark,cold,day].png
-├── northern_lights[wildcard_anomaly,night,aurora].jpg
-└── misty_forest[winter_gothic,rain].webp
+[Service]
+Type=oneshot
+EnvironmentFile=-%t/uwsm/env_session.conf
+ExecStart=/usr/bin/env borealis apply
 ```
 
-An image containing multiple tags is eligible for selection whenever any of those moods match.
+`~/.config/systemd/user/borealis.timer`:
+```ini
+[Unit]
+Description=Borealis Periodic Wallpaper Timer
+PartOf=graphical-session.target
 
-### 2. Directory Hierarchy
+[Timer]
+OnStartupSec=15s
+OnUnitActiveSec=10m
+Unit=borealis.service
 
-Subdirectories automatically map their folder names as tags:
-
-```text
-pictures/wallpapers/
-├── cosmic_void/
-│   ├── deep_field.png
-│   └── obsidian_monolith.jpg
-├── pastoral_sun/
-│   └── summer_meadow.jpg
-└── wildcard_anomaly/
-    └── solar_flare.jpg
+[Install]
+WantedBy=graphical-session.target
 ```
 
-### 3. Explicit Manifests (`wallpapers.toml`)
+### Hyprland Keybinds
 
-For advanced tuning, place `wallpapers.toml` inside your wallpaper directory:
-
-```toml
-[[wallpaper]]
-file = "rare_aurora.jpg"
-tags = ["wildcard_anomaly", "cosmic_void"]
-weight = 3.0 # Displays 3x as often as standard wallpapers
-
-[[wallpaper]]
-file = "heavy_monsoon.jpg"
-tags = ["pastoral_rain"]
-weight = 1.0
-```
-
----
-
-## Daemon Operation Recipes
-
-### Managing User Service
-
-When deployed via Home Manager, Borealis runs as a systemd user service:
-
-```bash
-# Check service status
-systemctl --user status borealis.service
-
-# View live log output
-journalctl --user -u borealis.service -f
-
-# Restart daemon after editing rules
-systemctl --user restart borealis.service
-```
-
-### Testing Rule Routing with Dry Run
-
-Test how current atmospheric conditions evaluate against your rules without altering your desktop wallpaper:
-
-```bash
-borealis dry-run
+```ini
+bind = SUPER, W, exec, borealis next
+bind = SUPER SHIFT, W, exec, borealis prev
+bind = SUPER ALT, W, exec, borealis pin
 ```

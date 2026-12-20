@@ -1,253 +1,532 @@
-"""Core Borealis engine coordinator: sensors, rules, library, and daemon loop."""
+"""Core Borealis v0.2 decision engine: plugin bus, SQLite visual catalog, policy scorer, and targets."""
+
+from __future__ import annotations
 
 import datetime
+import json
 import logging
-import random
-import signal
 import time
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, Optional, Tuple
 
-from borealis.backends import get_backend
-from borealis.config import Config
-from borealis.library import WallpaperLibrary
-from borealis.rules.evaluator import Rule, RuleEvaluator
-from borealis.sensors.location import LocationSensor
-from borealis.sensors.solar import SolarSensor
-from borealis.sensors.space import SpaceWeatherSensor
-from borealis.sensors.system import SystemSensor
-from borealis.sensors.weather import WeatherSensor
+from borealis.catalog.store import CatalogStore
+from borealis.config import Config, deep_merge_dict
+from borealis.plugins import SignalBus, build_plugins
+from borealis.policy import ScoredCandidate, TargetIntent, WallpaperScorer, build_target_intent
+from borealis.targets import TargetDispatcher
 from borealis.ui import ui
 
 logger = logging.getLogger("borealis")
 
 
 class BorealisEngine:
-    """Coordinates telemetry sensors, rule evaluation, wallpaper library, and daemon runtime."""
+    """Stateless-process decision engine backed by SQLite catalog, history, and TTL signal cache."""
 
-    def __init__(self, config: Config) -> None:
+    def __init__(
+        self,
+        config: Config,
+        catalog_path: Optional[Path | str] = None,
+        state_dir: Optional[Path | str] = None,
+    ) -> None:
         self.config = config
+        self.paused = False
+        self.pinned_path: Optional[Path] = None
+        self.current_path: Optional[Path] = None
 
-        # 1. Sensors
-        self.location_sensor = LocationSensor(
+        # 1. SQLite Catalog, History & Persistent State
+        db_path = catalog_path if catalog_path is not None else config.catalog_path
+        self.catalog = CatalogStore(db_path=db_path)
+
+        # Merge fallback overrides (used only when borealis.toml is read-only)
+        persisted_overrides = self.catalog.get_state("overrides")
+        if isinstance(persisted_overrides, dict) and persisted_overrides:
+            merged_raw = deep_merge_dict(config.raw, persisted_overrides)
+            merged_cfg = Config(merged_raw, config_path=config.config_path)
+            merged_cfg.wallpaper_dirs = config.wallpaper_dirs
+            merged_cfg.wallpaper_dir = config.wallpaper_dir
+            self.config = merged_cfg
+            config = merged_cfg
+
+        self.paused = bool(self.catalog.get_state("paused", False))
+        saved_pin = self.catalog.get_state("pinned_path")
+        if saved_pin and Path(str(saved_pin)).is_file():
+            self.pinned_path = Path(str(saved_pin))
+
+        self.sync_stats = self.catalog.sync(
+            config.wallpaper_dirs,
+            include_videos=config.include_videos,
+        )
+
+        # 2. Signal Plugin Bus (per-plugin persistent TTLs)
+        plugins = build_plugins(
+            plugin_configs=config.plugin_configs,
+            external_configs=config.external_plugins,
             manual_lat=config.manual_lat,
             manual_lon=config.manual_lon,
+            default_telemetry_ttl=config.telemetry_interval,
         )
-        self.solar_sensor = SolarSensor()
-        self.weather_sensor = WeatherSensor(ttl=config.telemetry_interval)
-        self.space_sensor = SpaceWeatherSensor(ttl=config.telemetry_interval)
-        self.system_sensor = SystemSensor()
+        self.bus = SignalBus(plugins=plugins, store=self.catalog)
 
-        self.sensors = [
-            self.location_sensor,
-            self.space_sensor,
-            self.weather_sensor,
-            self.solar_sensor,
-            self.system_sensor,
-        ]
-
-        # 2. Rule Evaluator
-        self.rule_evaluator = RuleEvaluator(rules=config.rules)
-
-        # 3. Library
-        self.library = WallpaperLibrary(
-            root_dirs=config.wallpaper_dirs,
-            history_size=config.history_size,
+        # 3. Multi-factor Scorer (configurable OKLab axes & optional custom AST formula)
+        pol = config.policy_config
+        self.scorer = WallpaperScorer(
+            visual_weight=float(pol.get("visual_weight", 0.60)),
+            tag_weight=float(pol.get("tag_weight", 0.25)),
+            palette_weight=float(pol.get("palette_weight", 0.15)),
+            axis_weights=pol.get("axes") if isinstance(pol.get("axes"), dict) else None,
+            formula=pol.get("formula"),
+            recency_half_life_sec=float(pol.get("recency_half_life", 3600.0)),
+            temperature=float(pol.get("temperature", 0.12)),
+            top_k=int(pol.get("top_k", 8)),
+            min_width=int(pol.get("min_width", 0)),
+            min_height=int(pol.get("min_height", 0)),
+            prefer_landscape=bool(pol.get("prefer_landscape", False)),
         )
 
-        # 4. Display Backend
-        self.backend = get_backend(config.backend_name, config.backend_config)
+        # 4. Target Dispatcher + Atomic State Publisher
+        st_dir = state_dir if state_dir is not None else config.state_dir
+        self.target = TargetDispatcher(
+            name=config.target_name,
+            options=config.target_config,
+            state_dir=st_dir,
+        )
 
-        self._telemetry_cache: Dict[str, Any] = {}
-        self._last_telemetry_time: float = 0.0
-        self._running = False
+        prev_state = self.target.publisher.read_current()
+        if prev_state and prev_state.get("wallpaper"):
+            p = Path(prev_state["wallpaper"])
+            if p.is_file():
+                self.current_path = p
 
-    def update_telemetry(self, force: bool = False) -> Dict[str, Any]:
-        """Poll telemetry sensors and update unified context."""
-        now = time.time()
-        context = dict(self._telemetry_cache)
+    @property
+    def indexed_count(self) -> int:
+        return len(self.catalog.list_entries())
 
-        for sensor in self.sensors:
-            data = sensor.update(context, now, force=force)
-            context[sensor.name] = data
-
-        self._telemetry_cache = context
-        self._last_telemetry_time = now
-        return context
+    def sync_catalog(self, force_reanalyze: bool = False) -> Dict[str, int]:
+        self.sync_stats = self.catalog.sync(
+            self.config.wallpaper_dirs,
+            include_videos=self.config.include_videos,
+            force_reanalyze=force_reanalyze,
+        )
+        return dict(self.sync_stats)
 
     def evaluate_and_pick(
-        self, force_telemetry: bool = False
-    ) -> Tuple[str, List[str], Optional[Path], Optional[Rule], Dict[str, Any]]:
-        """Run telemetry evaluation, match rules, and select candidate wallpaper."""
-        context = self.update_telemetry(force=force_telemetry)
-        mood, tags, matched_rule = self.rule_evaluator.evaluate(context)
-        selected_path = self.library.select(mood=mood, tags=tags)
-        return mood, tags, selected_path, matched_rule, context
+        self,
+        offline: bool = False,
+        policy_override: Optional[str] = None,
+        query: Optional[str] = None,
+        deterministic: bool = False,
+    ) -> Tuple[TargetIntent, Optional[ScoredCandidate], Dict[str, Any]]:
+        """Collect signals, compute merged TargetIntent, and score catalog candidates."""
+        context = self.bus.collect(force=False, offline=offline)
+        policy_mode = (policy_override or self.config.policy_mode).lower()
+        intent = build_target_intent(
+            context=context,
+            mode=policy_mode,
+            rules=self.config.rules,
+            policy_cfg=self.config.policy_config,
+            groups=self.config.groups,
+            plugin_configs=self.config.plugin_configs,
+        )
+        if not self.target.supports_video():
+            intent.allow_video = False
 
-    def tick(self, dry_run: bool = False) -> Dict[str, Any]:
-        """Execute one complete evaluation and wallpaper update cycle."""
-        mood, tags, path, rule, context = self.evaluate_and_pick()
+        entries = (
+            self.catalog.search(query, limit=100)
+            if query
+            else self.catalog.list_entries()
+        )
+        picked = self.scorer.select(
+            entries=entries,
+            intent=intent,
+            exclude_path=self.current_path,
+            deterministic=deterministic,
+        )
+        return intent, picked, context
 
-        result = {
-            "mood": mood,
-            "tags": tags,
-            "wallpaper": str(path) if path else None,
-            "rule": rule.name if rule else "default_matrix",
+    def _apply_candidate(
+        self,
+        path: Path,
+        intent: TargetIntent,
+        score: float = 1.0,
+        breakdown: Optional[Dict[str, float]] = None,
+        dry_run: bool = False,
+    ) -> Dict[str, Any]:
+        entry = self.catalog.get_entry(path)
+        payload: Dict[str, Any] = {
+            "status": "ok",
+            "wallpaper": str(path),
+            "mood": intent.mood,
+            "policy": intent.policy,
+            "reason": intent.reason,
+            "tags": sorted(intent.tags.keys()),
+            "score": score,
+            "breakdown": breakdown or {},
+            "intent": intent.to_dict(),
+            "palette": entry.palette if entry else [],
             "timestamp": datetime.datetime.now().isoformat(),
             "applied": False,
+            "paused": self.paused,
+            "pinned": str(self.pinned_path) if self.pinned_path else None,
         }
-
-        if path and not dry_run:
-            success = self.backend.apply(path)
-            result["applied"] = success
-            if not success:
-                logger.warning(
-                    f"Backend '{self.backend.name}' failed to apply wallpaper: {path}"
+        if not dry_run:
+            ok = self.target.apply(path, payload=payload)
+            payload["applied"] = ok
+            if ok:
+                self.current_path = path
+                self.catalog.mark_shown(
+                    path, mood=intent.mood, policy=intent.policy, score=score
                 )
+            else:
+                logger.warning(
+                    "Target '%s' failed to apply wallpaper: %s",
+                    self.target.resolve_target(),
+                    path,
+                )
+        return payload
 
-        return result
+    def _within_cooldown(self) -> Optional[float]:
+        """Return remaining cooldown seconds if switched too recently, else None."""
+        if self.config.cooldown <= 0:
+            return None
+        hist = self.catalog.recent_history(limit=1)
+        if not hist:
+            return None
+        elapsed = time.time() - float(hist[0]["shown_at"])
+        if 0.0 <= elapsed < self.config.cooldown:
+            return round(self.config.cooldown - elapsed, 1)
+        return None
 
-    def set_wallpaper(self, target: str) -> Optional[Path]:
-        """Directly applies a wallpaper by image file path, indexed tag, or mood name."""
-        candidate_path = Path(target).expanduser().resolve()
-        if candidate_path.is_file():
-            success = self.backend.apply(candidate_path)
-            return candidate_path if success else None
+    def apply(
+        self,
+        force: bool = False,
+        offline: bool = False,
+        policy_override: Optional[str] = None,
+        query: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """Smart rotation step: respects paused, pinned, cooldown, and fullscreen unless force=True."""
+        if not force:
+            if self.paused:
+                return {
+                    "status": "skipped",
+                    "reason": "paused",
+                    "applied": False,
+                    "wallpaper": str(self.current_path) if self.current_path else None,
+                }
+            if self.pinned_path is not None:
+                return {
+                    "status": "skipped",
+                    "reason": f"pinned ({self.pinned_path.name})",
+                    "applied": False,
+                    "wallpaper": str(self.pinned_path),
+                }
+            rem = self._within_cooldown()
+            if rem is not None:
+                return {
+                    "status": "skipped",
+                    "reason": f"cooldown ({rem:.0f}s remaining)",
+                    "applied": False,
+                    "wallpaper": str(self.current_path) if self.current_path else None,
+                }
 
-        # Search by tag or mood across indexed items
-        target_clean = target.lower()
-        matching = [item for item in self.library.items if item.matches({target_clean})]
-        if not matching:
+        intent, picked, _ = self.evaluate_and_pick(
+            offline=offline,
+            policy_override=policy_override,
+            query=query,
+        )
+
+        if intent.pause and not force:
+            return {
+                "status": "skipped",
+                "reason": "fullscreen active",
+                "mood": intent.mood,
+                "applied": False,
+                "wallpaper": str(self.current_path) if self.current_path else None,
+            }
+
+        if picked is None:
+            return {
+                "status": "empty",
+                "reason": "no matching wallpapers indexed",
+                "mood": intent.mood,
+                "tags": sorted(intent.tags.keys()),
+                "applied": False,
+                "wallpaper": None,
+            }
+
+        return self._apply_candidate(
+            path=picked.entry.path,
+            intent=intent,
+            score=picked.score,
+            breakdown=picked.breakdown,
+            dry_run=False,
+        )
+
+    def pick(
+        self,
+        offline: bool = False,
+        policy_override: Optional[str] = None,
+        query: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """Evaluate and return the best wallpaper without applying it."""
+        intent, picked, _ = self.evaluate_and_pick(
+            offline=offline,
+            policy_override=policy_override,
+            query=query,
+        )
+        if picked is None:
+            return {
+                "status": "empty",
+                "reason": "no matching wallpapers indexed",
+                "mood": intent.mood,
+                "tags": sorted(intent.tags.keys()),
+                "applied": False,
+                "wallpaper": None,
+            }
+        return self._apply_candidate(
+            path=picked.entry.path,
+            intent=intent,
+            score=picked.score,
+            breakdown=picked.breakdown,
+            dry_run=True,
+        )
+
+    def pause(self) -> Dict[str, Any]:
+        self.paused = True
+        self.catalog.set_state("paused", True)
+        return {"status": "ok", "paused": True}
+
+    def resume(self) -> Dict[str, Any]:
+        self.paused = False
+        self.catalog.set_state("paused", False)
+        return {"status": "ok", "paused": False}
+
+    def pin(self, target: Optional[str] = None) -> Dict[str, Any]:
+        if target:
+            p = self.set_wallpaper(target, pin=True)
+            return (
+                {"status": "ok", "pinned": str(p)}
+                if p
+                else {"status": "error", "error": f"No wallpaper matched '{target}'"}
+            )
+        if self.current_path:
+            self.pinned_path = self.current_path
+            self.catalog.set_state("pinned_path", str(self.pinned_path))
+            return {"status": "ok", "pinned": str(self.pinned_path)}
+        return {"status": "error", "error": "No active wallpaper to pin"}
+
+    def unpin(self) -> Dict[str, Any]:
+        self.pinned_path = None
+        self.catalog.set_state("pinned_path", None)
+        return {"status": "ok", "pinned": None}
+
+    def set_wallpaper(self, target: str, pin: bool = False) -> Optional[Path]:
+        """Apply a wallpaper by explicit path, tag, mood, or FTS5 search query."""
+        cand = Path(target).expanduser()
+        chosen: Optional[Path] = None
+        if cand.is_file():
+            chosen = cand.resolve()
+        else:
+            target_clean = target.strip().lower()
+            entries = self.catalog.list_entries()
+            exact = [e for e in entries if target_clean in e.tags]
+            pool = exact or self.catalog.search(target, limit=25)
+            if not pool:
+                return None
+            intent = TargetIntent(
+                mood=target_clean,
+                policy="manual",
+                reason=f"manual:{target}",
+                tags={target_clean: 1.5},
+            )
+            if not self.target.supports_video():
+                intent.allow_video = False
+            picked = self.scorer.select(
+                pool, intent=intent, exclude_path=self.current_path
+            )
+            if picked:
+                chosen = picked.entry.path
+
+        if not chosen:
             return None
 
-        filtered = [item for item in matching if item.path not in self.library.history]
-        if not filtered:
-            filtered = matching
+        if pin:
+            self.pinned_path = chosen
+            self.catalog.set_state("pinned_path", str(chosen))
+        intent = TargetIntent(
+            mood=target,
+            policy="manual",
+            reason=f"manual:{target}",
+            tags={target.lower(): 1.0},
+        )
+        res = self._apply_candidate(chosen, intent=intent, score=1.0, dry_run=False)
+        return chosen if res.get("applied") else None
 
-        weights = [item.weight for item in filtered]
-        chosen = random.choices(filtered, weights=weights, k=1)[0]
-        self.library.history.append(chosen.path)
-        success = self.backend.apply(chosen.path)
-        return chosen.path if success else None
+    def step_previous(self) -> Optional[Path]:
+        """Revert to the most recently shown prior wallpaper in SQLite history."""
+        prev = self.catalog.get_previous_path(self.current_path)
+        if not prev:
+            return None
+        intent = TargetIntent(mood="previous", policy="history", reason="history:prev")
+        res = self._apply_candidate(prev, intent=intent, score=1.0, dry_run=False)
+        return prev if res.get("applied") else None
 
-    def print_status_dashboard(self) -> None:
-        """Print an informative, formatted telemetry dashboard to terminal."""
-        mood, tags, path, rule, ctx = self.evaluate_and_pick(force_telemetry=True)
-        now = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    def explain(
+        self,
+        limit: int = 8,
+        offline: bool = False,
+        policy_override: Optional[str] = None,
+        query: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """Return full arbitration intent and ranked top-N candidate score breakdowns."""
+        context = self.bus.collect(force=False, offline=offline)
+        policy_mode = (policy_override or self.config.policy_mode).lower()
+        intent = build_target_intent(
+            context=context,
+            mode=policy_mode,
+            rules=self.config.rules,
+            policy_cfg=self.config.policy_config,
+            groups=self.config.groups,
+            plugin_configs=self.config.plugin_configs,
+        )
+        if not self.target.supports_video():
+            intent.allow_video = False
 
+        entries = (
+            self.catalog.search(query, limit=100)
+            if query
+            else self.catalog.list_entries()
+        )
+        ranked = self.scorer.rank(entries, intent, exclude_path=self.current_path)
+        return {
+            "status": "ok",
+            "policy": intent.policy,
+            "formula": self.scorer.formula or "default",
+            "axes": {k: round(v, 3) for k, v in self.scorer.axis_weights.items()},
+            "intent": intent.to_dict(),
+            "total_candidates": len(ranked),
+            "top": [
+                {
+                    "rank": idx + 1,
+                    "path": str(c.entry.path),
+                    "name": c.entry.path.name,
+                    "media_type": c.entry.media_type,
+                    "score": c.score,
+                    "breakdown": c.breakdown,
+                    "visual_vector": {
+                        "brightness": c.entry.brightness,
+                        "warmth": c.entry.warmth,
+                        "chroma": c.entry.chroma,
+                        "busyness": c.entry.busyness,
+                    },
+                    "palette": c.entry.palette[:3],
+                }
+                for idx, c in enumerate(ranked[: max(1, limit)])
+            ],
+        }
+
+    def get_status_payload(self, offline: bool = False) -> Dict[str, Any]:
+        intent, picked, ctx = self.evaluate_and_pick(
+            offline=offline,
+            deterministic=True,
+        )
+        return {
+            "status": "ok",
+            "timestamp": datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+            "mood": intent.mood,
+            "policy": intent.policy,
+            "reason": intent.reason,
+            "tags": sorted(intent.tags.keys()),
+            "intent": intent.to_dict(),
+            "current_wallpaper": str(self.current_path) if self.current_path else None,
+            "target_wallpaper": str(picked.entry.path) if picked else None,
+            "target_score": picked.score if picked else None,
+            "target_breakdown": picked.breakdown if picked else {},
+            "active_target": self.target.resolve_target(),
+            "configured_target": self.config.target_name,
+            "cooldown": self.config.cooldown,
+            "paused": self.paused,
+            "pinned": str(self.pinned_path) if self.pinned_path else None,
+            "indexed_wallpapers": self.indexed_count,
+            "context": ctx,
+        }
+
+    def print_status_dashboard(self, offline: bool = False) -> None:
+        data = self.get_status_payload(offline=offline)
         if ui.is_json:
-            import json
-
-            data = {
-                "status": "ok",
-                "timestamp": now,
-                "mood": mood,
-                "tags": tags,
-                "target_wallpaper": str(path) if path else None,
-                "rule": rule.name if rule else None,
-                "context": ctx,
-                "indexed_wallpapers": len(self.library.items),
-            }
             print(json.dumps(data, indent=2))
             return
 
+        ctx = data.get("context", {})
         loc = ctx.get("location", {})
         sol = ctx.get("solar", {})
+        lun = ctx.get("lunar", {})
         wth = ctx.get("weather", {})
+        aqi = ctx.get("air_quality", {})
         spc = ctx.get("space", {})
         sys_ctx = ctx.get("system", {})
-        rule_desc = (
-            f"Matched Rule '{rule.name}'" if rule else "Default 3D Matrix Routing"
-        )
-        dirs_str = ", ".join(str(d) for d in self.config.wallpaper_dirs)
-        charging_str = "Charging" if sys_ctx.get("is_charging") else "Discharging"
-        batt_str = (
-            f" | Batt: {sys_ctx.get('battery_percent')}% ({charging_str})"
-            if sys_ctx.get("battery_percent") is not None
+        desk = ctx.get("desktop", {})
+        mus = ctx.get("music", {})
+        intent = data.get("intent", {})
+
+        batt_str = ""
+        if sys_ctx.get("battery_percent") is not None:
+            ch = "Charging" if sys_ctx.get("is_charging") else "Discharging"
+            batt_str = f" | Batt: {sys_ctx.get('battery_percent')}% ({ch})"
+
+        stress_pct = int(float(sys_ctx.get("machine_stress", 0.0) or 0.0) * 100)
+        temp_str = (
+            f" | CPU: {sys_ctx.get('cpu_temp_c')}°C"
+            if sys_ctx.get("cpu_temp_c") is not None
             else ""
         )
+        screen_h = sys_ctx.get("today_screentime_hours", 0.0)
+        fatigue_flag = " [FATIGUED]" if sys_ctx.get("is_fatigued") else ""
 
         lines = [
-            f"{ui.bold('Geographic Origin:')}  {loc.get('city', 'Unknown')}, {loc.get('country', '')} (LAT: {loc.get('latitude')}, LON: {loc.get('longitude')})",
-            f"{ui.bold('Solar Elevation:')}    {sol.get('elevation_deg')}° ({ui.dim(str(sol.get('phase', 'unknown')))}) — {sol.get('estimated_lumens', 0)} lm",
-            f"{ui.bold('Thermal State:')}      {wth.get('temperature', 0)}°C ({ui.dim(str(wth.get('description', 'N/A')))}) | Hum: {wth.get('humidity', 0)}% (Rain: {wth.get('is_raining', False)})",
-            f"{ui.bold('Atmosphere / Space:')} Cloud: {wth.get('clouds', 0)}% | Kp-Index: {spc.get('kp_index', 0)} ({ui.dim(str(spc.get('activity', 'quiet')))})",
-            f"{ui.bold('Temporal State:')}     {sys_ctx.get('weekday', '').capitalize()} {sys_ctx.get('hour')}:{sys_ctx.get('minute'):02d} ({ui.dim(str(sys_ctx.get('season', '')))}){batt_str}",
-            f"{ui.bold('Active Mood Vector:')} {ui.magenta(str(mood))} (tags: {ui.dim(', '.join(tags))})",
-            f"{ui.bold('Decision Origin:')}    {ui.cyan(rule_desc)}",
-            f"{ui.bold('Wallpaper Library:')} {len(self.library.items)} assets indexed from {ui.dim(dirs_str)}",
+            f"{ui.bold('Location:')}        {loc.get('city', 'Unknown')}, {loc.get('country', '')} ({loc.get('latitude')}, {loc.get('longitude')}) [{ui.dim(str(loc.get('source', '')))}]",
+            f"{ui.bold('Solar / Lunar:')}   {sol.get('elevation_deg')}° ({ui.dim(str(sol.get('phase', '')))}) {sol.get('estimated_lumens', 0)} lm | Moon: {ui.dim(str(lun.get('phase', 'n/a')))} ({int(float(lun.get('illumination', 0) or 0)*100)}%)",
+            f"{ui.bold('Weather / AQI:')}   {wth.get('temperature', 0)}°C ({ui.dim(str(wth.get('description', 'N/A')))}) | Hum: {wth.get('humidity', 0)}% | Cloud: {wth.get('clouds', 0)}% | AQI: {aqi.get('us_aqi', '-')} ({ui.dim(str(aqi.get('category', 'n/a')))})",
+            f"{ui.bold('Space Weather:')}   Kp {spc.get('kp_index', 0)} ({spc.get('scale', 'G0')} / {ui.dim(str(spc.get('activity', 'quiet')))})",
+            f"{ui.bold('System / Stress:')} {str(sys_ctx.get('weekday', '')).capitalize()} {sys_ctx.get('hour', 0)}:{int(sys_ctx.get('minute', 0)):02d} ({sys_ctx.get('season', '')}) | Stress: {stress_pct}%{temp_str} | Screen: {screen_h}h{fatigue_flag}{batt_str}",
         ]
-        if path:
-            lines.append(f"{ui.bold('Target Wallpaper:')}   {ui.green(str(path))}")
 
-        ui.panel(f"BOREALIS TELEMETRY DASHBOARD | {now}", lines)
-
-    def run_daemon(self) -> None:
-        """Start the background daemon loop."""
-        self._running = True
-
-        def _handle_signal(signum, frame):
-            ui.info(
-                "Termination signal received. Shutting down Borealis daemon.",
-                symbol="🛑",
+        if desk:
+            focus_str = (
+                f" | Focus: {desk.get('focus_phase')}"
+                if desk.get("focus_active")
+                else ""
             )
-            self._running = False
-
-        signal.signal(signal.SIGINT, _handle_signal)
-        signal.signal(signal.SIGTERM, _handle_signal)
-
-        dirs_str = ", ".join(str(d) for d in self.config.wallpaper_dirs)
-        ui.header("BOREALIS WALLPAPER DAEMON", width=76)
-        ui.action(
-            f"Starting Borealis wallpaper daemon using backend '{ui.bold(self.config.backend_name)}'...",
-            symbol="🌌",
-        )
-        ui.info(
-            f"Wallpaper repositories: {ui.cyan(dirs_str)} ({ui.bold(str(len(self.library.items)))} images)",
-            symbol="📁",
-        )
-        ui.info(
-            f"Interval: {ui.bold(str(self.config.interval) + 's')} | Telemetry refresh: {ui.bold(str(self.config.telemetry_interval) + 's')}",
-            symbol="⏱️ ",
-        )
-
-        # Initial tick
-        init_res = self.tick()
-        if init_res.get("applied") and init_res.get("wallpaper"):
-            ts = datetime.datetime.now().strftime("%H:%M:%S")
-            wp_name = Path(init_res["wallpaper"]).name
-            ui.success(
-                f"[{ts}] Active wallpaper set to {ui.bold(wp_name)} | Mood: {ui.cyan(init_res['mood'])}"
+            fs_str = " [FULLSCREEN]" if desk.get("is_fullscreen") else ""
+            lines.append(
+                f"{ui.bold('Desktop:')}         {desk.get('compositor', '')} ws={desk.get('workspace') or '-'} app={desk.get('active_app') or '-'}{fs_str}{focus_str}"
+            )
+        if mus and mus.get("is_playing"):
+            pal = " ".join(mus.get("palette", []))
+            lines.append(
+                f"{ui.bold('Now Playing:')}     {mus.get('artist', '')} - {mus.get('title', '')} {ui.dim(pal)}"
             )
 
-        ticks_since_telemetry = 0
-        telemetry_tick_limit = max(
-            1, self.config.telemetry_interval // max(1, self.config.interval)
+        state_flags = []
+        if data.get("paused"):
+            state_flags.append("PAUSED")
+        if data.get("pinned"):
+            state_flags.append(f"PINNED:{Path(data['pinned']).name}")
+        flag_str = f" [{', '.join(state_flags)}]" if state_flags else ""
+
+        lines.extend(
+            [
+                f"{ui.bold('Policy / Mood:')}   {ui.magenta(str(data.get('mood')))} via {ui.cyan(str(data.get('policy')))} ({ui.dim(str(data.get('reason')))}){flag_str}",
+                f"{ui.bold('Target Vector:')}   bright={intent.get('brightness')} warmth={intent.get('warmth')} chroma={intent.get('chroma')} busy={intent.get('busyness')}",
+                f"{ui.bold('Output Target:')}   {ui.cyan(str(data.get('active_target')))} (configured: {data.get('configured_target')}) | Catalog: {data.get('indexed_wallpapers', 0)} assets",
+            ]
         )
+        if data.get("current_wallpaper"):
+            lines.append(
+                f"{ui.bold('Active Wall:')}     {ui.green(str(data['current_wallpaper']))}"
+            )
+        if data.get("target_wallpaper"):
+            lines.append(
+                f"{ui.bold('Next Candidate:')}  {ui.dim(str(data['target_wallpaper']))} (score={data.get('target_score')})"
+            )
 
-        while self._running:
-            try:
-                time.sleep(self.config.interval)
-                if not self._running:
-                    break
-
-                ticks_since_telemetry += 1
-                if ticks_since_telemetry >= telemetry_tick_limit:
-                    ticks_since_telemetry = 0
-                    self.update_telemetry(force=True)
-
-                tick_res = self.tick()
-                if tick_res.get("applied") and tick_res.get("wallpaper"):
-                    ts = datetime.datetime.now().strftime("%H:%M:%S")
-                    wp_name = Path(tick_res["wallpaper"]).name
-                    ui.success(
-                        f"[{ts}] Transitioned to {ui.bold(wp_name)} | Mood: {ui.cyan(tick_res['mood'])}"
-                    )
-            except InterruptedError:
-                break
-            except Exception as e:
-                logger.error(f"Error in daemon tick: {e}", exc_info=True)
-                ui.error(f"Error in daemon tick: {e}")
-                time.sleep(5)
-
-        ui.info("Borealis daemon stopped.", symbol="💤")
+        ui.panel(f"BOREALIS TELEMETRY DASHBOARD | {data.get('timestamp', '')}", lines)

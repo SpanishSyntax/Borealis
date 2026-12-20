@@ -1,14 +1,18 @@
-"""CLI entrypoint for Borealis."""
+"""CLI entrypoint for Borealis v0.2 — pure, zero-daemon wallpaper decision engine."""
+
+from __future__ import annotations
 
 import argparse
 import json
 import logging
 import sys
 from pathlib import Path
+from typing import Any, List, Optional, Tuple
 
 from borealis import __app_name__, __version__
-from borealis.config import load_config
+from borealis.config import load_config, update_toml_setting
 from borealis.engine import BorealisEngine
+from borealis.targets import TargetDispatcher
 from borealis.ui import (
     add_agent_args,
     add_color_args,
@@ -16,6 +20,23 @@ from borealis.ui import (
     handle_color_args,
     ui,
 )
+
+POLICY_DESCRIPTIONS: List[Tuple[str, str]] = [
+    ("adaptive", "adaptive  — mirror nice weather, contrary on cold/haze/stress/fatigue"),
+    ("mirror", "mirror    — strictly match weather, AQI, stress, and light"),
+    ("contrary", "contrary  — offset gloomy/cold/stressful conditions with warm calm tones"),
+    ("palette", "palette   — lock selection to your configured hex color palette"),
+]
+
+TARGET_DESCRIPTIONS: List[Tuple[str, str]] = [
+    ("auto", "auto      — Caelestia Shell when running, else awww fallback"),
+    ("caelestia", "caelestia — native Quickshell GPU shader + video + Material You"),
+    ("awww", "awww      — Wayland awww-daemon (images & animated GIFs)"),
+    ("swww", "swww      — Wayland swww-daemon"),
+    ("hyprpaper", "hyprpaper — Hyprland native hyprpaper (auto-unloads old frames)"),
+    ("command", "command   — custom safe argv template in [target]"),
+    ("none", "none      — state files only (~/.local/state/borealis/current.json)"),
+]
 
 
 def setup_logging(verbose: bool) -> None:
@@ -27,69 +48,117 @@ def setup_logging(verbose: bool) -> None:
     )
 
 
-def print_help():
-    """Prints beautiful colored usage instructions matching Folio & Flaker."""
+def _persist_setting(
+    engine: BorealisEngine,
+    section: str,
+    key: str,
+    value: Any,
+) -> Tuple[str, str]:
+    """Write setting to writable borealis.toml, or fall back to SQLite kv_state overrides."""
+    wrote, path = update_toml_setting(
+        section=section,
+        key=key,
+        value=value,
+        config_path=engine.config.config_path,
+    )
+    if wrote:
+        return ("toml", str(path))
+
+    overrides = engine.catalog.get_state("overrides") or {}
+    if not isinstance(overrides, dict):
+        overrides = {}
+    parts = section.split(".")
+    cursor = overrides
+    for part in parts:
+        if not isinstance(cursor.get(part), dict):
+            cursor[part] = {}
+        cursor = cursor[part]
+    cursor[key] = value
+    engine.catalog.set_state("overrides", overrides)
+    return ("sqlite", str(engine.catalog.db_path))
+
+
+def print_help() -> None:
     if ui.is_agent:
-        print(f"""Borealis v{__version__} - Atmospheric & Astronomical Dynamic Wallpaper Engine
+        print(
+            f"""Borealis v{__version__} - Atmospheric & Astronomical Dynamic Wallpaper Engine
 Usage: borealis [command] [options]
 
 Commands:
-  status                 Display live telemetry dashboard (solar, weather, mood)
-  set <tag>              Apply a wallpaper matching tag, mood, or image file
-  once                   Evaluate telemetry, apply wallpaper once, and exit
-  dry-run                Evaluate telemetry and preview routing without applying
-  list-tags              List all indexed wallpaper tags and asset counts
-  run                    Start continuous background wallpaper daemon
+  status                 Display live telemetry & scoring dashboard
+  apply                  Smart rotation step (respects pause, pin, fullscreen, cooldown; --force)
+  pick                   Evaluate & pick without applying (--path, --json, -q QUERY)
+  next                   Immediately switch to next scored wallpaper (-q QUERY)
+  prev                   Revert to previous wallpaper in history
+  set [target]           Apply wallpaper by path, tag, mood, or search query (--pin)
+  pause / resume         Pause or resume automatic 'apply'
+  pin [target] / unpin   Lock current or specified wallpaper until unpinned
+  plugins [subcmd]       list | toggle | enable <p> | disable <p> | interval <p> <sec>
+  policy [mode]          Inspect or change policy (adaptive, mirror, contrary, palette)
+  target [name]          Inspect or change output target (auto, caelestia, awww, ...)
+  search <query>         Full-text search across indexed wallpapers with OKLab metrics
+  explain [-n TOP]       Show merged intent, bounds, and top-N candidate score breakdowns
+  tags                   List all indexed wallpaper tags and counts
+  index                  Sync SQLite visual & FTS5 catalog (--force)
+  mcp                    Run Model Context Protocol (MCP) stdio server
 
 Options:
   -A, --agent            Compact machine/agent friendly output mode
   --json                 Structured JSON output mode
   -c, --config PATH      Path to borealis.toml configuration file
-  -d, --wallpaper-dir DIR Path to wallpapers directory
-  -b, --backend NAME     Override display backend (awww, swww, hyprpaper, command)
+  -d, --dir DIR          Wallpaper directory to index (repeatable)
+  -t, --target NAME      Override output target (auto, caelestia, awww, swww, hyprpaper, command, none)
+  -p, --policy MODE      Override policy (adaptive, mirror, contrary, palette)
+  --offline              Skip network signal plugins (use cached/local values)
   -v, --verbose          Enable verbose debug logging
-  --color MODE           Color output mode: auto, always, never
-  --no-color             Disable colored output
   -h, --help             Show this help message and exit
   -V, --version          Show version and exit
-""")
+"""
+        )
         return
 
-    print(f"""{ui.badge()} {ui.bold("Atmospheric & Astronomical Dynamic Wallpaper Engine")}
+    print(
+        f"""{ui.badge()} {ui.bold("Atmospheric & Astronomical Dynamic Wallpaper Engine")}
 
 {ui.blue("Usage:")}
-  borealis [status] [options]        Display live telemetry dashboard (default)
+  borealis [status] [options]        Display live telemetry dashboard
   borealis <command> [options]
 
-{ui.blue("Commands:")}
-  status       Display live telemetry dashboard (solar, weather, Kp-index, mood)
-  set <tag>    Immediately apply a wallpaper matching a tag, mood, or image file
-  once         Evaluate telemetry, apply wallpaper once, and exit
-  dry-run      Evaluate telemetry and preview routing without applying
-  list-tags    List all indexed wallpaper tags and asset counts
-  run          Start continuous background wallpaper daemon
+{ui.blue("Selection & Playback:")}
+  apply [--force]     Smart rotation step for timers/cron (respects pause, pin, fullscreen, cooldown)
+  pick [--path]       Evaluate & pick without applying (pipe with --path or --json)
+  next [-q QUERY]     Immediately switch to next scored wallpaper
+  prev                Revert to previous wallpaper in history
+  set [target]        Apply by image path, tag, mood, or search query (--pin)
+  pause / resume      Pause or resume automatic 'apply'
+  pin [target]        Pin current (or chosen) wallpaper; 'unpin' to release
+
+{ui.blue("Configuration (Prism UI):")}
+  plugins [toggle|enable|disable|interval]   Configure signal plugins & TTLs
+  policy [mode]                              Pick policy (adaptive / mirror / contrary / palette)
+  target [name]                              Pick output target (auto / caelestia / awww / ...)
+
+{ui.blue("Catalog & Agent:")}
+  search <query>      Full-text search with OKLab brightness, warmth, and palette
+  explain [-n TOP]    Inspect merged intent, bounds, and top-N candidate score breakdown
+  tags                View all wallpaper tags & indexed counts
+  index [--force]     Sync SQLite visual & 5-frame video/GIF catalog
+  mcp                 Run Model Context Protocol (MCP) stdio server
 
 {ui.blue("Options:")}
-  -c, --config PATH          Path to borealis.toml configuration file
-  -d, --wallpaper-dir DIR    Path to wallpapers directory (can specify multiple)
-  -b, --backend NAME         Override display backend (awww, swww, hyprpaper, command)
-  -v, --verbose              Enable verbose debug logging
-  --color MODE               Color output mode: auto, always, never (default: auto)
-  --no-color                 Disable colored output
+  -c, --config PATH          Path to borealis.toml
+  -d, --dir DIR              Wallpaper directory to index (repeatable)
+  -t, --target NAME          Target: auto, caelestia, awww, swww, hyprpaper, command, none
+  -p, --policy MODE          Policy: adaptive, mirror, contrary, palette
+  --offline                  Use cached/local plugins only (skip network)
+  -v, --verbose              Verbose debug logging
   -h, --help                 Show this help message and exit
   -V, --version              Show version and exit
-
-{ui.blue("Examples:")}
-  borealis                   # Display real-time telemetry dashboard & active mood
-  borealis set cosmic_void   # Immediately apply a wallpaper from the 'cosmic_void' tag
-  borealis once              # Evaluate telemetry and apply appropriate wallpaper
-  borealis dry-run           # Inspect calculated telemetry JSON without setting wallpaper
-  borealis list-tags         # View all wallpaper categories & indexed counts
-  borealis run               # Launch continuous background daemon
-""")
+"""
+    )
 
 
-def main(argv: list[str] | None = None) -> int:
+def main(argv: Optional[List[str]] = None) -> int:
     raw_args = list(argv) if argv is not None else sys.argv[1:]
     handle_agent_args(raw_args)
     handle_color_args(raw_args)
@@ -101,182 +170,112 @@ def main(argv: list[str] | None = None) -> int:
     if ui.handle_version_arg(raw_args, __version__):
         return 0
 
-    config = load_config(None)
-
-    # When run interactively without any subcommands or options, display dashboard!
-    if not raw_args:
-        engine = BorealisEngine(config)
-        engine.print_status_dashboard()
-        if ui.is_interactive:
-            action = ui.select(
-                "Quick Actions:",
-                [
-                    ("exit", "Keep current state and exit"),
-                    ("once", "Evaluate telemetry and apply matching wallpaper"),
-                    ("set", "Pick a tag / mood and set wallpaper immediately"),
-                    ("list-tags", "List all indexed wallpaper tags and counts"),
-                    (
-                        "dry-run",
-                        "Preview telemetry evaluation without changing wallpaper",
-                    ),
-                    ("run", "Start continuous background daemon"),
-                ],
-            )
-            if action == "exit":
-                return 0
-            elif action == "once":
-                res = engine.tick(dry_run=False)
-                if res.get("applied"):
-                    ui.success(
-                        f"Applied {ui.bold(str(res.get('wallpaper')))} (Mood: {ui.cyan(str(res.get('mood')))})"
-                    )
-                    return 0
-                else:
-                    ui.error(f"Failed to apply wallpaper: {res.get('wallpaper')}")
-                    return 1
-            elif action == "set":
-                tags = engine.library.get_tag_counts()
-                if tags:
-                    options = [
-                        (t, f"{t:<20} ({c} wallpapers)") for t, c in tags.items()
-                    ]
-                    chosen_tag = ui.select("Select wallpaper tag or mood:", options)
-                    path = engine.set_wallpaper(chosen_tag)
-                    if path:
-                        ui.success(
-                            f"Applied wallpaper {ui.bold(path.name)} for tag '{ui.cyan(chosen_tag)}'"
-                        )
-                        return 0
-                    else:
-                        ui.error(f"No wallpapers found matching '{chosen_tag}'.")
-                        return 1
-                else:
-                    ui.warn("No wallpaper tags indexed.")
-                    return 0
-            elif action == "list-tags":
-                tags = engine.library.get_tag_counts()
-                if ui.is_agent or ui.is_json or ui.is_toon:
-                    ui.data(
-                        data=[{"tag": t, "count": c} for t, c in tags.items()],
-                        title="Borealis Wallpaper Tags",
-                        headers=["tag", "count"],
-                        rows=[[t, c] for t, c in tags.items()],
-                    )
-                    return 0
-                dirs_str = ", ".join(str(d) for d in config.wallpaper_dirs)
-                lines = [
-                    f"{ui.bold('Total Wallpapers:')}  {len(engine.library.items)} indexed",
-                    f"{ui.bold('Repositories:')}      {ui.dim(dirs_str)}",
-                    "",
-                    f"{ui.bold('TAG'):<28} {ui.bold('COUNT')}",
-                    ui.dim("-" * 42),
-                ]
-                for tag, count in tags.items():
-                    lines.append(f"{ui.cyan(tag):<35} {ui.bold(str(count))} wallpapers")
-                ui.panel("BOREALIS WALLPAPER LIBRARY TAGS", lines)
-                return 0
-            elif action == "dry-run":
-                res = engine.tick(dry_run=True)
-                ui.info(
-                    f"Dry-run evaluation complete (Mood: {ui.bold(str(res.get('mood')))}, Rule: {ui.cyan(str(res.get('rule')))})",
-                    symbol="🔍",
-                )
-                print(json.dumps(res, indent=2))
-                return 0
-            elif action == "run":
-                ui.action(
-                    f"Starting Borealis wallpaper daemon using backend '{ui.bold(config.backend_name)}'...",
-                    symbol="🌌",
-                )
-                engine.run_daemon()
-                return 0
-        else:
-            ui.info(
-                "Quick Commands: 'borealis once' to set wallpaper, 'borealis run' for daemon, 'borealis --help' for commands.",
-                symbol="💡",
-            )
-            return 0
-
-    parser = argparse.ArgumentParser(
-        prog=__app_name__,
-        add_help=False,
+    parser = argparse.ArgumentParser(prog=__app_name__, add_help=False)
+    parser.add_argument("-c", "--config", type=str, default=None)
+    parser.add_argument("-d", "--dir", dest="dirs", action="append", type=str)
+    parser.add_argument(
+        "-t", "--target", type=str, choices=list(TargetDispatcher.VALID_TARGETS)
     )
     parser.add_argument(
-        "-c",
-        "--config",
-        type=str,
-        help="Path to borealis.toml configuration file",
+        "-p", "--policy", type=str, choices=["adaptive", "mirror", "contrary", "palette"]
     )
-    parser.add_argument(
-        "-d",
-        "--wallpaper-dir",
-        action="append",
-        type=str,
-        help="Path to wallpapers directory (can be specified multiple times to index multiple directories)",
-    )
-    parser.add_argument(
-        "-b",
-        "--backend",
-        type=str,
-        choices=["awww", "swww", "hyprpaper", "command"],
-        help="Override wallpaper backend",
-    )
-    parser.add_argument(
-        "-v",
-        "--verbose",
-        action="store_true",
-        help="Enable verbose debug logging",
-    )
+    parser.add_argument("--offline", action="store_true")
+    parser.add_argument("-v", "--verbose", action="store_true")
     add_color_args(parser)
     add_agent_args(parser)
-    parser.add_argument(
-        "-V",
-        "--version",
-        action="store_true",
-        help="Show version and exit",
-    )
+    parser.add_argument("-V", "--version", action="store_true")
 
-    subparsers = parser.add_subparsers(dest="command", help="Command to execute")
-    p_run = subparsers.add_parser(
-        "run", help="Start continuous background wallpaper daemon"
-    )
-    add_color_args(p_run)
-    add_agent_args(p_run)
-    p_once = subparsers.add_parser(
-        "once", help="Evaluate telemetry, apply wallpaper once, and exit"
-    )
-    add_color_args(p_once)
-    add_agent_args(p_once)
-    p_status = subparsers.add_parser(
-        "status", help="Display current telemetry dashboard without changing wallpaper"
-    )
-    add_color_args(p_status)
-    add_agent_args(p_status)
-    p_dry_run = subparsers.add_parser(
-        "dry-run", help="Evaluate telemetry and pick wallpaper without applying it"
-    )
-    add_color_args(p_dry_run)
-    add_agent_args(p_dry_run)
-    p_list_tags = subparsers.add_parser(
-        "list-tags", help="List all indexed wallpaper tags and item counts"
-    )
-    add_color_args(p_list_tags)
-    add_agent_args(p_list_tags)
-    p_mcp = subparsers.add_parser(
-        "mcp", help="Run Model Context Protocol (MCP) stdio server"
-    )
+    subparsers = parser.add_subparsers(dest="command")
 
-    set_parser = subparsers.add_parser(
-        "set", help="Immediately apply a wallpaper matching a tag, mood, or image file"
+    for cmd_name in (
+        "status",
+        "prev",
+        "pause",
+        "resume",
+        "unpin",
+        "tags",
+        "mcp",
+    ):
+        sp = subparsers.add_parser(cmd_name)
+        add_color_args(sp)
+        add_agent_args(sp)
+
+    p_apply = subparsers.add_parser("apply")
+    p_apply.add_argument("--force", "-f", action="store_true")
+    p_apply.add_argument("-q", "--query", type=str, default=None)
+    add_color_args(p_apply)
+    add_agent_args(p_apply)
+
+    p_pick = subparsers.add_parser("pick")
+    p_pick.add_argument("--path", action="store_true")
+    p_pick.add_argument("-q", "--query", type=str, default=None)
+    add_color_args(p_pick)
+    add_agent_args(p_pick)
+
+    p_next = subparsers.add_parser("next")
+    p_next.add_argument("-q", "--query", type=str, default=None)
+    add_color_args(p_next)
+    add_agent_args(p_next)
+
+    p_set = subparsers.add_parser("set")
+    p_set.add_argument("item", nargs="?", default=None)
+    p_set.add_argument("--pin", action="store_true")
+    add_color_args(p_set)
+    add_agent_args(p_set)
+
+    p_pin = subparsers.add_parser("pin")
+    p_pin.add_argument("item", nargs="?", default=None)
+    add_color_args(p_pin)
+    add_agent_args(p_pin)
+
+    p_plugins = subparsers.add_parser("plugins")
+    p_plugins.add_argument(
+        "action",
+        nargs="?",
+        default="list",
+        choices=["list", "toggle", "enable", "disable", "interval"],
     )
-    add_color_args(set_parser)
-    add_agent_args(set_parser)
-    set_parser.add_argument(
-        "tag",
+    p_plugins.add_argument("plugin_name", nargs="?", default=None)
+    p_plugins.add_argument("seconds", nargs="?", type=int, default=None)
+    add_color_args(p_plugins)
+    add_agent_args(p_plugins)
+
+    p_policy = subparsers.add_parser("policy")
+    p_policy.add_argument(
+        "mode",
         nargs="?",
         default=None,
-        help="Tag, mood name (e.g. cosmic_void, rain, aurora), or image path",
+        choices=["adaptive", "mirror", "contrary", "palette"],
     )
+    add_color_args(p_policy)
+    add_agent_args(p_policy)
+
+    p_target = subparsers.add_parser("target")
+    p_target.add_argument(
+        "name",
+        nargs="?",
+        default=None,
+        choices=list(TargetDispatcher.VALID_TARGETS),
+    )
+    add_color_args(p_target)
+    add_agent_args(p_target)
+
+    p_search = subparsers.add_parser("search")
+    p_search.add_argument("query", nargs="+")
+    p_search.add_argument("-n", "--limit", type=int, default=15)
+    add_color_args(p_search)
+    add_agent_args(p_search)
+
+    p_explain = subparsers.add_parser("explain")
+    p_explain.add_argument("-n", "--limit", type=int, default=8)
+    p_explain.add_argument("-q", "--query", type=str, default=None)
+    add_color_args(p_explain)
+    add_agent_args(p_explain)
+
+    p_index = subparsers.add_parser("index")
+    p_index.add_argument("--force", "-f", action="store_true")
+    add_color_args(p_index)
+    add_agent_args(p_index)
 
     args = parser.parse_args(raw_args)
     if args.version:
@@ -284,120 +283,408 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     setup_logging(args.verbose)
-
-    # Load configuration (with explicit config file if provided)
-    if args.config:
-        config = load_config(args.config)
-
-    # CLI overrides
-    if args.wallpaper_dir:
-        config.wallpaper_dirs = [
-            Path(d).expanduser().resolve() for d in args.wallpaper_dir
-        ]
-        config.wallpaper_dir = config.wallpaper_dirs[0]
-    if args.backend:
-        config.backend_name = args.backend
-
     command = args.command or "status"
 
-    engine = BorealisEngine(config)
-
-    if command == "status":
-        engine.print_status_dashboard()
-        return 0
-
-    elif command == "set":
-        tag = args.tag
-        if not tag:
-            if sys.stdin.isatty():
-                tags = engine.library.get_tag_counts()
-                if tags:
-                    options = [
-                        (t, f"{t:<20} ({c} wallpapers)") for t, c in tags.items()
-                    ]
-                    tag = ui.select("Select wallpaper tag or mood to apply:", options)
-                else:
-                    ui.error("No wallpaper tags indexed.")
-                    return 1
-            else:
-                ui.error(
-                    "Missing tag argument for 'borealis set'. Example: borealis set cosmic_void"
-                )
-                return 1
-
-        path = engine.set_wallpaper(tag)
-        if path:
-            ui.success(
-                f"Applied wallpaper {ui.bold(path.name)} for tag '{ui.cyan(tag)}'"
-            )
-            return 0
-        else:
-            ui.error(
-                f"No wallpapers found matching '{tag}'. Run 'borealis list-tags' to see available tags."
-            )
-            return 1
-
-    elif command == "dry-run":
-        res = engine.tick(dry_run=True)
-        ui.info(
-            f"Dry-run evaluation complete (Mood: {ui.bold(str(res.get('mood')))}, Rule: {ui.cyan(str(res.get('rule')))})",
-            symbol="🔍",
-        )
-        ui.json(res)
-        return 0
-
-    elif command == "list-tags":
-        tags = engine.library.get_tag_counts()
-        if ui.is_agent or ui.is_json or ui.is_toon:
-            ui.data(
-                data=[{"tag": t, "count": c} for t, c in tags.items()],
-                title="Borealis Wallpaper Tags",
-                headers=["tag", "count"],
-                rows=[[t, c] for t, c in tags.items()],
-            )
-            return 0
-        dirs_str = ", ".join(str(d) for d in config.wallpaper_dirs)
-        lines = [
-            f"{ui.bold('Total Wallpapers:')}  {len(engine.library.items)} indexed",
-            f"{ui.bold('Repositories:')}      {ui.dim(dirs_str)}",
-            "",
-            f"{ui.bold('TAG'):<28} {ui.bold('COUNT')}",
-            ui.dim("-" * 42),
-        ]
-        for tag, count in tags.items():
-            lines.append(f"{ui.cyan(tag):<35} {ui.bold(str(count))} wallpapers")
-        ui.panel("BOREALIS WALLPAPER LIBRARY TAGS", lines)
-        return 0
-
-    elif command == "once":
-        res = engine.tick(dry_run=False)
-        if res.get("applied"):
-            ui.success(
-                f"Applied {ui.bold(str(res.get('wallpaper')))} (Mood: {ui.cyan(str(res.get('mood')))})"
-            )
-            return 0
-        else:
-            ui.error(f"Failed to apply wallpaper: {res.get('wallpaper')}")
-            return 1
-
-    elif command == "run":
-        ui.action(
-            f"Starting Borealis wallpaper daemon using backend '{ui.bold(config.backend_name)}'...",
-            symbol="🌌",
-        )
-        engine.run_daemon()
-        return 0
-
-    elif command == "mcp":
+    if command == "mcp":
         from borealis.mcp import StdioMCPServer
 
-        server = StdioMCPServer()
-        server.run()
+        StdioMCPServer().run()
         return 0
 
-    else:
-        parser.print_help()
+    config = load_config(args.config)
+    if args.dirs:
+        config.wallpaper_dirs = [Path(d).expanduser().resolve() for d in args.dirs]
+        config.wallpaper_dir = config.wallpaper_dirs[0]
+    if args.target:
+        config.target_name = args.target
+    if args.policy:
+        config.policy_mode = args.policy
+
+    engine = BorealisEngine(config)
+    try:
+        if command == "status":
+            engine.print_status_dashboard(offline=args.offline)
+            return 0
+
+        if command == "apply":
+            res = engine.apply(
+                force=args.force,
+                offline=args.offline,
+                policy_override=args.policy,
+                query=args.query,
+            )
+            if ui.is_json:
+                print(json.dumps(res, indent=2))
+            elif res.get("status") == "skipped":
+                ui.info(f"Skipped: {res.get('reason')}")
+            elif res.get("applied") and res.get("wallpaper"):
+                ui.success(
+                    f"Applied {ui.bold(Path(res['wallpaper']).name)} | Mood: {ui.cyan(str(res.get('mood')))} | Score: {res.get('score')}"
+                )
+            else:
+                ui.error(f"Apply failed: {res.get('reason') or res.get('wallpaper')}")
+                return 1
+            return 0
+
+        if command == "pick":
+            res = engine.pick(
+                offline=args.offline,
+                policy_override=args.policy,
+                query=args.query,
+            )
+            if args.path:
+                if res.get("wallpaper"):
+                    print(res["wallpaper"])
+                    return 0
+                return 1
+            if ui.is_json:
+                print(json.dumps(res, indent=2))
+            elif res.get("wallpaper"):
+                ui.success(
+                    f"Picked {ui.bold(Path(res['wallpaper']).name)} | Mood: {ui.cyan(str(res.get('mood')))} | Score: {res.get('score')}"
+                )
+            else:
+                ui.error(str(res.get("reason", "No wallpaper found")))
+                return 1
+            return 0
+
+        if command == "next":
+            res = engine.apply(
+                force=True,
+                offline=args.offline,
+                policy_override=args.policy,
+                query=args.query,
+            )
+            if ui.is_json:
+                print(json.dumps(res, indent=2))
+            elif res.get("applied") and res.get("wallpaper"):
+                ui.success(
+                    f"Switched to {ui.bold(Path(res['wallpaper']).name)} (Mood: {ui.cyan(str(res.get('mood')))})"
+                )
+            else:
+                ui.error(f"Failed to switch wallpaper: {res}")
+                return 1
+            return 0
+
+        if command == "prev":
+            prev = engine.step_previous()
+            if ui.is_json:
+                print(json.dumps({"status": "ok" if prev else "error", "wallpaper": str(prev) if prev else None}))
+            elif prev:
+                ui.success(f"Reverted to {ui.bold(prev.name)}")
+            else:
+                ui.error("No previous wallpaper in history.")
+            return 0 if prev else 1
+
+        if command == "pause":
+            res = engine.pause()
+            if ui.is_json:
+                print(json.dumps(res, indent=2))
+            else:
+                ui.success("Paused automatic wallpaper rotation.")
+            return 0
+
+        if command == "resume":
+            res = engine.resume()
+            if ui.is_json:
+                print(json.dumps(res, indent=2))
+            else:
+                ui.success("Resumed automatic wallpaper rotation.")
+            return 0
+
+        if command == "pin":
+            res = engine.pin(target=args.item)
+            if ui.is_json:
+                print(json.dumps(res, indent=2))
+            elif res.get("status") == "ok":
+                ui.success(f"Pinned wallpaper: {ui.bold(str(res.get('pinned')))}")
+            else:
+                ui.error(str(res.get("error", "Pin failed")))
+            return 0 if res.get("status") == "ok" else 1
+
+        if command == "unpin":
+            res = engine.unpin()
+            if ui.is_json:
+                print(json.dumps(res, indent=2))
+            else:
+                ui.success("Unpinned wallpaper.")
+            return 0
+
+        if command == "set":
+            tag = args.item
+            if not tag:
+                if sys.stdin.isatty():
+                    tags = engine.catalog.get_tag_counts()
+                    if tags:
+                        options = [
+                            (t, f"{t:<20} ({c} wallpapers)") for t, c in tags.items()
+                        ]
+                        tag = ui.select("Select wallpaper tag or mood:", options)
+                    else:
+                        ui.error("No wallpaper tags indexed.")
+                        return 1
+                else:
+                    ui.error("Missing target argument for 'borealis set'.")
+                    return 1
+            path = engine.set_wallpaper(tag, pin=args.pin)
+            if path:
+                ui.success(f"Applied {ui.bold(path.name)} for '{ui.cyan(tag)}'")
+                return 0
+            ui.error(f"No wallpapers found matching '{tag}'.")
+            return 1
+
+        if command == "plugins":
+            plist = engine.bus.list_plugins()
+            valid_names = {p["name"] for p in plist}
+
+            if args.action == "list":
+                if ui.is_json or ui.is_agent:
+                    print(json.dumps({"plugins": plist}, indent=2))
+                    return 0
+                lines = []
+                for p in plist:
+                    state = ui.green("ON ") if p["enabled"] else ui.dim("OFF")
+                    net = "net" if p["network"] else "loc"
+                    lines.append(
+                        f"[{state}] {ui.cyan(p['name']):<14} ttl={p['ttl']:>5}s ({net}) — {ui.dim(p['description'])}"
+                    )
+                ui.panel("BOREALIS SIGNAL PLUGINS", lines)
+                return 0
+
+            if args.action == "toggle":
+                if not sys.stdin.isatty():
+                    ui.error("Interactive 'plugins toggle' requires a TTY. Use 'plugins enable|disable <name>'.")
+                    return 1
+                options = [
+                    (p["name"], f"{p['name']:<14} (ttl={p['ttl']}s) — {p['description']}")
+                    for p in plist
+                ]
+                preselected = {p["name"] for p in plist if p["enabled"]}
+                selected = set(
+                    ui.multiselect(
+                        "Toggle Borealis Signal Plugins (Space to toggle, Enter to save):",
+                        options,
+                        preselected=preselected,
+                    )
+                )
+                where = ""
+                for p in plist:
+                    want = p["name"] in selected
+                    if want != p["enabled"]:
+                        where, _ = _persist_setting(
+                            engine, f"plugins.{p['name']}", "enabled", want
+                        )
+                if where:
+                    ui.success(f"Updated enabled plugins ({where}).")
+                else:
+                    ui.info("No plugin changes made.")
+                return 0
+
+            if args.action in ("enable", "disable"):
+                pname = args.plugin_name
+                if not pname or pname not in valid_names:
+                    ui.error(f"Unknown plugin '{pname}'. Valid: {', '.join(sorted(valid_names))}")
+                    return 1
+                want = args.action == "enable"
+                where, loc = _persist_setting(engine, f"plugins.{pname}", "enabled", want)
+                if ui.is_json:
+                    print(json.dumps({"status": "ok", "plugin": pname, "enabled": want, "storage": where, "path": loc}))
+                else:
+                    ui.success(f"Plugin '{ui.cyan(pname)}' {'enabled' if want else 'disabled'} ({where}: {loc})")
+                return 0
+
+            if args.action == "interval":
+                pname = args.plugin_name
+                if not pname or pname not in valid_names or args.seconds is None:
+                    ui.error("Usage: borealis plugins interval <plugin_name> <seconds>")
+                    return 1
+                where, loc = _persist_setting(
+                    engine, f"plugins.{pname}", "interval", max(0, int(args.seconds))
+                )
+                ui.success(f"Plugin '{ui.cyan(pname)}' interval set to {args.seconds}s ({where}: {loc})")
+                return 0
+
+        if command == "policy":
+            mode = args.mode
+            if not mode:
+                if sys.stdin.isatty() and not ui.is_json:
+                    idx = next(
+                        (i for i, (k, _) in enumerate(POLICY_DESCRIPTIONS) if k == engine.config.policy_mode),
+                        0,
+                    )
+                    mode = ui.select(
+                        "Select Borealis Selection Policy:",
+                        POLICY_DESCRIPTIONS,
+                        default_index=idx,
+                    )
+                else:
+                    if ui.is_json:
+                        print(json.dumps({"policy": engine.config.policy_mode}))
+                    else:
+                        ui.info(f"Active policy: {ui.cyan(engine.config.policy_mode)}")
+                    return 0
+            where, loc = _persist_setting(engine, "general", "policy", mode)
+            _persist_setting(engine, "policy", "mode", mode)
+            if ui.is_json:
+                print(json.dumps({"status": "ok", "policy": mode, "storage": where, "path": loc}))
+            else:
+                ui.success(f"Policy set to '{ui.cyan(mode)}' ({where}: {loc})")
+            return 0
+
+        if command == "target":
+            tname = args.name
+            if not tname:
+                if sys.stdin.isatty() and not ui.is_json:
+                    idx = next(
+                        (i for i, (k, _) in enumerate(TARGET_DESCRIPTIONS) if k == engine.config.target_name),
+                        0,
+                    )
+                    tname = ui.select(
+                        f"Select Output Target (auto resolves to '{engine.target.resolve_target()}'):",
+                        TARGET_DESCRIPTIONS,
+                        default_index=idx,
+                    )
+                else:
+                    if ui.is_json:
+                        print(
+                            json.dumps(
+                                {
+                                    "configured_target": engine.config.target_name,
+                                    "resolved_target": engine.target.resolve_target(),
+                                    "supports_video": engine.target.supports_video(),
+                                }
+                            )
+                        )
+                    else:
+                        ui.info(
+                            f"Target: {ui.cyan(engine.config.target_name)} (resolves to {ui.bold(engine.target.resolve_target())})"
+                        )
+                    return 0
+            where, loc = _persist_setting(engine, "general", "target", tname)
+            if ui.is_json:
+                print(json.dumps({"status": "ok", "target": tname, "storage": where, "path": loc}))
+            else:
+                ui.success(f"Target set to '{ui.cyan(tname)}' ({where}: {loc})")
+            return 0
+
+        if command == "search":
+            q = " ".join(args.query)
+            matches = engine.catalog.search(q, limit=args.limit)
+            if ui.is_json or ui.is_agent:
+                print(
+                    json.dumps(
+                        {
+                            "query": q,
+                            "count": len(matches),
+                            "results": [
+                                {
+                                    "path": str(m.path),
+                                    "media_type": m.media_type,
+                                    "tags": sorted(m.tags),
+                                    "brightness": m.brightness,
+                                    "warmth": m.warmth,
+                                    "chroma": m.chroma,
+                                    "palette": m.palette,
+                                }
+                                for m in matches
+                            ],
+                        },
+                        indent=2,
+                    )
+                )
+                return 0
+            if not matches:
+                ui.warn(f"No wallpapers matched '{q}'.")
+                return 0
+            lines = [
+                f"{ui.bold(m.path.name):<42} [{m.media_type[:3]}] L={m.brightness:.2f} W={m.warmth:+.2f} {ui.dim(' '.join(m.palette[:3]))}"
+                for m in matches
+            ]
+            ui.panel(f"SEARCH RESULTS: '{q}' ({len(matches)})", lines)
+            return 0
+
+        if command == "explain":
+            data = engine.explain(
+                limit=args.limit,
+                offline=args.offline,
+                policy_override=args.policy,
+                query=args.query,
+            )
+            if ui.is_json or ui.is_agent:
+                print(json.dumps(data, indent=2))
+                return 0
+            intent = data["intent"]
+            bounds_str = (
+                ", ".join(f"{k}={v}" for k, v in intent.get("bounds", {}).items())
+                or "none"
+            )
+            tags_str = (
+                ", ".join(f"{k}:{v:+.1f}" for k, v in intent.get("tags", {}).items())
+                or "none"
+            )
+            lines = [
+                f"{ui.bold('Policy / Mood:')}  {ui.magenta(str(intent['mood']))} via {ui.cyan(str(data['policy']))} ({ui.dim(str(intent['reason']))})",
+                f"{ui.bold('Target Vector:')}  L={intent['brightness']} W={intent['warmth']:+} C={intent['chroma']} B={intent['busyness']}",
+                f"{ui.bold('Clamp Bounds:')}   {ui.dim(bounds_str)}",
+                f"{ui.bold('Signed Tags:')}    {ui.dim(tags_str)}",
+                f"{ui.bold('Contributors:')}   {ui.dim(', '.join(intent.get('contributors', [])))}",
+                f"{ui.bold('Formula:')}        {ui.dim(str(data['formula']))}",
+                "",
+                f"{ui.bold('#   SCORE  VIS   TAG   PAL   REC   NAME')}",
+                ui.dim("-" * 72),
+            ]
+            for item in data["top"]:
+                bd = item["breakdown"]
+                nm = item["name"][:36]
+                score_str = f"{item['score']:.3f}"
+                lines.append(
+                    f"{item['rank']:<3} {ui.green(score_str)}  "
+                    f"{bd['visual']:.2f}  {bd['tags']:+.2f}  {bd['palette']:.2f}  "
+                    f"-{bd['recency_penalty']:.2f}  {nm}"
+                )
+            ui.panel(
+                f"BOREALIS SCORING EXPLAIN ({data['total_candidates']} candidates)",
+                lines,
+            )
+            return 0
+
+        if command == "index":
+            stats = engine.sync_catalog(force_reanalyze=args.force)
+            if ui.is_json:
+                print(json.dumps(stats, indent=2))
+            else:
+                ui.success(
+                    f"Catalog synced: {stats['total']} total ({stats['added']} added, {stats['updated']} updated, {stats['unchanged']} unchanged, {stats['removed']} removed)"
+                )
+            return 0
+
+        if command == "tags":
+            tags = engine.catalog.get_tag_counts()
+            if ui.is_agent or ui.is_json or getattr(ui, "is_toon", False):
+                ui.data(
+                    data=[{"tag": t, "count": c} for t, c in tags.items()],
+                    title="Borealis Wallpaper Tags",
+                    headers=["tag", "count"],
+                    rows=[[t, c] for t, c in tags.items()],
+                )
+                return 0
+            dirs_str = ", ".join(str(d) for d in config.wallpaper_dirs)
+            lines = [
+                f"{ui.bold('Total Wallpapers:')}  {engine.indexed_count} indexed",
+                f"{ui.bold('Repositories:')}      {ui.dim(dirs_str)}",
+                "",
+                f"{ui.bold('TAG'):<28} {ui.bold('COUNT')}",
+                ui.dim("-" * 42),
+            ]
+            for tag, count in tags.items():
+                lines.append(f"{ui.cyan(tag):<35} {ui.bold(str(count))} wallpapers")
+            ui.panel("BOREALIS WALLPAPER LIBRARY TAGS", lines)
+            return 0
+
+        print_help()
         return 1
+    finally:
+        engine.catalog.close()
 
 
 if __name__ == "__main__":

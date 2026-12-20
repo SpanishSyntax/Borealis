@@ -1,139 +1,59 @@
-# Architecture & Foundations
+# Architecture
 
-Borealis is designed as an autonomous, telemetry-driven environment synthesizer. It couples real-time geophysical telemetry streams with desktop compositor presentation layers.
+## Pipeline Overview
 
----
-
-## Why "Borealis"?
-
-> **aurora borealis** (`/ˌbɔː.riˈæl.ɪs/`) — *noun:* The luminous celestial curtain of green, violet, and crimson ribbons that dances across high-latitude polar skies, sparked by solar wind colliding with Earth's magnetosphere.
-
-The polar night is never static; its sky pulses with the rhythmic ebb and flow of space weather, geomagnetic storms, and the silent turn of the planetary axis.
-
-**Borealis mirrors the living polar sky on your desktop:**
-- **Telemetry-Driven Ambiance**: Continuously synchronizes Wayland desktop wallpapers with live geomagnetic disturbance indices (Kp), solar wind velocity, and local solar ephemerides.
-- **Autonomous Transitions**: Shifts smoothly between daylight radiance, twilight gradients, and dancing auroral displays without abrupt background flashes or heavy GPU overhead.
-
----
-
-## System Architecture
-
-```mermaid
-graph TD
-    subgraph Sensors["Telemetry Sensor Pipeline"]
-        Solar["Solar Ephemeris Sensor (Spherical Trigonometry)"]
-        Space["NOAA Space Weather (Kp-Index & Solar Wind)"]
-        Weather["Terrestrial Weather (Open-Meteo API)"]
-        Host["Host Telemetry (Battery, Clock, Season)"]
-    end
-
-    subgraph Core["Borealis Core Engine"]
-        Context["Telemetry Context Vector"]
-        RuleEngine["Declarative Rule Engine (Priority Evaluator)"]
-        Mood["Active Mood Target"]
-        Library["Wallpaper Library (Tags, Weights, History Ring)"]
-    end
-
-    subgraph Backends["Presentation Layer"]
-        BackendRouter["Display Backend Router"]
-        Awww["awww (Wayland IPC)"]
-        Swww["swww (Wayland IPC)"]
-        Hyprpaper["hyprpaper (IPC Socket)"]
-        Custom["Custom Command (feh, swaybg)"]
-    end
-
-    Sensors --> Context
-    Context --> RuleEngine
-    RuleEngine --> Mood
-    Mood --> Library
-    Library --> BackendRouter
-    BackendRouter --> Awww
-    BackendRouter --> Swww
-    BackendRouter --> Hyprpaper
-    BackendRouter --> Custom
+```
+Signal Plugins (per-plugin SQLite TTL cache)
+  → Criterion Groups & Two-Stage Arbitration (blend / priority / clamp)
+    → OKLab Visual + Signed Tag + Palette + Recency Scorer (optional AST formula)
+      → Target Dispatcher (safe argv presets) + Atomic State Files
 ```
 
----
+## Signal Plugins & TTL Cache
 
-## Telemetry Sensing Pipeline
+Every signal plugin defines its own default TTL (overridable in `[plugins.<name>]`) and caches network payloads in SQLite `signal_cache` so rapid `borealis next` invocations run in ~20 ms without hammering APIs:
 
-### 1. Astronomical Mechanics & Solar Phases
+| Plugin | Source | Default TTL | Signals |
+|---|---|---|---|
+| `location` | Manual or `ipapi.co` / `ipwho.is` | 24 h | `latitude`, `longitude`, `city`, `country` |
+| `solar` | Local UTC + longitude + Spencer EoT | 60 s | `elevation_deg`, `phase`, `estimated_lumens`, `is_day` |
+| `lunar` | Local synodic math | 1 h | `illumination`, `phase`, `is_full_moon` |
+| `weather` | Open-Meteo Forecast API | 15 m | `temperature`, `humidity`, `clouds`, `is_raining`, `is_snowing`, `is_stormy` |
+| `air_quality` | Open-Meteo Air Quality API | 30 m | `us_aqi`, `european_aqi`, `pm2_5`, `dust`, `is_hazy` |
+| `space` | NOAA SWPC `planetary_k_index_1m.json` | 15 m | `kp_index`, `scale` (`G0`–`G5`), `is_storm` |
+| `system` | `/proc`, `/sys`, `screentime.json` | 15 s | `machine_stress`, `cpu_temp_c`, `uptime_hours`, `battery_percent`, `is_fatigued` |
+| `desktop` | Hyprland IPC + `focus_session.json` | 5 s | `workspace`, `active_app`, `is_fullscreen`, `focus_active`, `focus_phase` |
+| `music` | `playerctl` MPRIS + Pillow art | 10 s | `is_playing`, `artist`, `title`, `genre`, `palette` |
 
-Borealis calculates local solar positioning on-the-fly without heavy dependencies:
-- **Solar Declination ($\delta$)**: Derived from Julian date orbital offsets.
-- **Hour Angle ($H$)**: Computed from local solar time and longitude coordinates.
-- **Solar Elevation Angle ($\alpha$)**:
-  $$\sin \alpha = \sin \phi \sin \delta + \cos \phi \cos \delta \cos H$$
-  where $\phi$ is observer latitude.
+External plugins (`[[plugins.external]]`) are checked for name collisions: duplicates are safely namespaced as `external.<name>` unless `replace = true` is explicitly set.
 
-Solar phases are classified by elevation:
-- **High Day**: $\alpha \ge 12^\circ$
-- **Crepuscular / Golden Hour**: $0^\circ \le \alpha < 12^\circ$
-- **Civil Twilight**: $-6^\circ \le \alpha < 0^\circ$
-- **Nautical Twilight**: $-12^\circ \le \alpha < -6^\circ$
-- **Astronomical Night**: $\alpha < -12^\circ$
+## Criterion Groups & Arbitration
 
-Atmospheric lumens are calculated by non-linearly weighting the sine of solar elevation against cloud canopy density:
-$$\text{Lumens} = \max\left(0, \sin \alpha \times 1000 \times \left(1 - \frac{\text{clouds}}{100}\right)\right)$$
+Plugins are organized into named `[groups.<name>]` with three arbitration strategies:
 
-### 2. Space Weather & Geomagnetic Telemetry
+- **`blend`** (default for `environment`): weighted average across members, signed sum of tags.
+- **`priority`** (default for `context`: `desktop`, `music`): highest-priority active member wins inside the group (e.g. active focus session cleanly beats metal music).
+- **`clamp`** (default for `wellbeing`: `system`): projects the merged target vector into hard feasible bounds (`max_brightness`, `max_busyness`, `max_chroma`). Deep astronomical night also applies an eye-safety ceiling (`brightness <= 0.28`).
 
-Borealis queries NOAA's Space Weather Prediction Center (SWPC) JSON endpoints:
-- **Kp-Index**: The global 3-hour planetary geomagnetic activity metric.
-- Activity stages:
-  - $0.0 \le \text{Kp} < 3.0$: *Quiet*
-  - $3.0 \le \text{Kp} < 4.0$: *Unsettled*
-  - $4.0 \le \text{Kp} < 5.0$: *Active*
-  - $\text{Kp} \ge 5.0$: *Geomagnetic Storm (G1-G5)* — triggers dynamic auroral themes (`wildcard_anomaly`).
+**Signed tags**: plugins emit both positive boosts (`calm: +0.9`) and negative vetoes (`dramatic: -1.0`, `sunny: -0.8`), so contradictory signals cancel out and actively penalize mismatched candidates.
 
-### 3. Terrestrial Weather Telemetry
+## OKLab & 5-Frame Video Catalog
 
-Via Open-Meteo REST APIs, Borealis extracts:
-- Ambient temperature (°C)
-- Relative humidity (%)
-- Cloud cover percentage (%)
-- Precipitation rates and weather condition codes (rain, snow, freezing fog)
+Wallpapers are incrementally indexed in SQLite (`~/.local/share/borealis/catalog.db`) with FTS5 full-text search:
+- **Images**: DCT-subsampled decoding (`img.draft`) + perceptual OKLab `(brightness, warmth, chroma, busyness)` + 5-color median-cut palette.
+- **Videos (`.mp4`, `.webm`, `.mkv`, `.mov`) & Animated GIFs**: 5 evenly spaced frames (`10%`, `30%`, `50%`, `70%`, `90%`) are sampled, averaged in OKLab, and stitched into a filmstrip for movie-palette quantization.
 
-### 4. Host & Hardware Telemetry
+## Scoring & Custom Formulas
 
-- Battery percentage and AC charging state via `/sys/class/power_supply/` and UPower.
-- Local time, weekday, and astronomical season (spring, summer, autumn, winter).
+Candidates are ranked by:
+- Configurable OKLab axis distance (`[policy.axes]`: `brightness`, `warmth`, `chroma`, `busyness`)
+- Signed tag affinity (`[-1, +1]`)
+- Symmetric OKLab palette distance (`[0, 1]`)
+- Exponential recency decay (`recency_half_life`) and user `weight`
+- Or any user-defined safe AST expression in `[policy] formula = "..."`.
 
----
+## Output Targets
 
-## Rule Engine Architecture
-
-The decision loop is strictly declarative and deterministic:
-
-1. **Context Construction**: All telemetry values are consolidated into structured dictionaries: `solar.*`, `weather.*`, `space.*`, and `system.*`.
-2. **Priority Ordering**: Rules declared in `borealis.toml` are sorted descending by `priority` integer (100 down to 0).
-3. **AST Evaluation**: The rule's `when` string is parsed and executed inside a restricted Python AST evaluator providing standard mathematical functions (`min`, `max`, `abs`, `round`, `random`).
-4. **First-Match Activation**: The highest-priority rule returning `true` defines the target mood. If no rules match, the engine falls back to default daylight/night moods.
-
----
-
-## Wallpaper Library Engine
-
-Borealis indexes wallpapers using three cooperative strategies:
-
-1. **Bracketed Tag Extraction**:
-   Files named `aurora_over_fjord[wildcard_anomaly,night,aurora].jpg` are indexed under all bracketed tags.
-2. **Directory Names**:
-   Files located in `wallpapers/cosmic_void/` automatically inherit the `cosmic_void` tag.
-3. **Manifest Support (`wallpapers.toml`)**:
-   Explicit weights, author metadata, and multiple tag bindings can be defined per file.
-4. **Anti-Repetition Memory**:
-   A FIFO ring buffer (`history_size = 10`) stores the most recently displayed assets to prevent consecutive image repetitions across mood cycles.
-
----
-
-## Display Backends
-
-Borealis decouples mood selection from the compositor API:
-
-| Backend | Protocol | Advantages |
-| :--- | :--- | :--- |
-| `awww` | Wayland IPC | Ultra-low memory footprint, instantaneous transitions, native Wayland support |
-| `swww` | Wayland IPC | Smooth animated crossfades, multi-monitor independent control |
-| `hyprpaper` | UNIX Socket | Official Hyprland IPC daemon |
-| `command` | Fork/Exec | Universal compatibility with any wallpaper setter (`feh`, `swaybg`, `mpvpaper`) |
+Borealis always atomically writes `~/.local/state/borealis/{current.json, current, path.txt}`, then runs the resolved target as a safe `argv` list (no `shell=True`):
+- `auto`: detects running `caelestia-shell` → `caelestia`, else falls back to `awww` → `swww` → `hyprpaper` → `none`.
+- Targets that do not support video (`awww`, `swww`, `hyprpaper`) automatically filter out video candidates.

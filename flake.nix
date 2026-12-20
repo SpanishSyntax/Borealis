@@ -1,5 +1,5 @@
 {
-  description = "Borealis - Atmospheric & Astronomical Dynamic Wallpaper Engine";
+  description = "Borealis - Pluggable Atmospheric & Context-Aware Wallpaper Decision Engine";
 
   inputs = {
     nixpkgs.url = "github:nixos/nixpkgs/nixos-unstable";
@@ -27,7 +27,7 @@
 
       borealisPackage = pkgs.python3Packages.buildPythonApplication {
         pname = "borealis-wallpaper";
-        version = "0.1.0";
+        version = "0.2.0";
         src = lib.cleanSource ./.;
         pyproject = true;
 
@@ -37,6 +37,7 @@
 
         propagatedBuildInputs = [
           pkgs.python3Packages.prism
+          pkgs.python3Packages.pillow
         ];
 
         nativeBuildInputs = [
@@ -44,19 +45,18 @@
         ];
 
         nativeCheckInputs = [
-          pkgs.python3Packages.pytest
+          pkgs.python3Packages.pytestCheckHook
         ];
 
-        # Add procps for pgrep (daemon checking)
         postFixup = ''
           wrapProgram $out/bin/borealis \
             --prefix PATH : ${lib.makeBinPath [pkgs.procps]}
         '';
 
-        doCheck = false;
+        doCheck = true;
 
         meta = with lib; {
-          description = "Atmospheric, astronomical, and space-weather dynamic wallpaper engine";
+          description = "Pluggable atmospheric, astronomical, and context-aware wallpaper decision engine";
           homepage = "https://github.com/SpanishSyntax/Borealis";
           license = licenses.mit;
           mainProgram = "borealis";
@@ -73,6 +73,10 @@
         default = borealisPackage;
         borealis = borealisPackage;
         wallpapers = wallpapersPackage;
+      };
+
+      checks = {
+        borealis = borealisPackage;
       };
 
       apps = {
@@ -92,6 +96,7 @@
             ps.setuptools
             ps.pytest
             ps.prism
+            ps.pillow
           ]))
           procps
           awww
@@ -148,13 +153,12 @@
 
           finalSettings = lib.recursiveUpdate {
             general = {
-              backend = cfg.backend;
-              interval = cfg.interval;
-              telemetry_interval = cfg.telemetryInterval;
+              target = cfg.target;
+              policy = cfg.policy;
+              cooldown = cfg.cooldown;
             };
           } cfg.settings;
 
-          # Determine the directories to index
           resolvedDirs =
             (lib.optional cfg.includeDefaultWallpapers defaultWallpapers)
             ++ (lib.optional (cfg.wallpaperDir != null) cfg.wallpaperDir)
@@ -166,7 +170,7 @@
             else lib.concatMapStringsSep " " (d: "-d ${toString d}") resolvedDirs;
         in {
           options.services.borealis = {
-            enable = lib.mkEnableOption "Borealis dynamic atmospheric wallpaper daemon";
+            enable = lib.mkEnableOption "Borealis atmospheric wallpaper engine";
 
             package = lib.mkOption {
               type = lib.types.package;
@@ -177,51 +181,57 @@
             includeDefaultWallpapers = lib.mkOption {
               type = lib.types.bool;
               default = true;
-              description = "Whether to download and include the bundled curated wallpapers from GitHub release.";
+              description = "Whether to include bundled curated wallpapers.";
             };
 
             wallpaperDir = lib.mkOption {
               type = lib.types.nullOr (lib.types.either lib.types.path lib.types.str);
               default = null;
-              description = "Primary directory containing wallpapers. If null, uses defaultWallpapers or ~/.local/share/wallpapers.";
+              description = "Primary directory containing wallpapers.";
             };
 
             extraWallpaperDirs = lib.mkOption {
               type = lib.types.listOf (lib.types.either lib.types.path lib.types.str);
               default = [];
-              description = "Additional directories of user wallpapers to index alongside primary/default wallpapers.";
+              description = "Additional wallpaper directories to index.";
             };
 
-            backend = lib.mkOption {
-              type = lib.types.enum ["awww" "swww" "hyprpaper" "command"];
-              default = "awww";
-              description = "Wallpaper display backend to use.";
+            target = lib.mkOption {
+              type = lib.types.enum ["auto" "caelestia" "awww" "swww" "hyprpaper" "command" "none"];
+              default = "auto";
+              description = "Output target preset.";
+            };
+
+            policy = lib.mkOption {
+              type = lib.types.enum ["adaptive" "mirror" "contrary" "palette"];
+              default = "adaptive";
+              description = "Selection policy strategy.";
+            };
+
+            cooldown = lib.mkOption {
+              type = lib.types.int;
+              default = 120;
+              description = "Minimum seconds between automatic switches.";
             };
 
             interval = lib.mkOption {
-              type = lib.types.int;
-              default = 20;
-              description = "Wallpaper rotation interval in seconds.";
-            };
-
-            telemetryInterval = lib.mkOption {
-              type = lib.types.int;
-              default = 900;
-              description = "Telemetry refresh interval in seconds.";
+              type = lib.types.str;
+              default = "10m";
+              description = "Systemd timer cadence (e.g. '10m', '15m').";
             };
 
             settings = lib.mkOption {
               type = tomlFormat.type;
               default = {};
-              description = "Extra settings to merge into borealis.toml.";
+              description = "Extra settings merged into borealis.toml.";
             };
           };
 
           config = lib.mkIf cfg.enable {
             home.packages =
               [cfg.package]
-              ++ lib.optional (cfg.backend == "awww" && (pkgs ? awww)) pkgs.awww
-              ++ lib.optional (cfg.backend == "swww" && (pkgs ? swww)) pkgs.swww;
+              ++ lib.optional ((cfg.target == "awww" || cfg.target == "auto") && (pkgs ? awww)) pkgs.awww
+              ++ lib.optional (cfg.target == "swww" && (pkgs ? swww)) pkgs.swww;
 
             xdg.configFile."borealis/borealis.toml" = lib.mkIf (cfg.settings != {}) {
               source = tomlFormat.generate "borealis.toml" finalSettings;
@@ -229,14 +239,26 @@
 
             systemd.user.services.borealis = {
               Unit = {
-                Description = "Borealis Dynamic Atmospheric Wallpaper Daemon";
-                PartOf = ["graphical-session.target"];
-                After = ["graphical-session.target"];
+                Description = "Borealis Atmospheric Wallpaper Apply";
+                After = ["graphical-session.target" "caelestia.service"];
+                ConditionEnvironment = "!XDG_CURRENT_DESKTOP=GNOME";
               };
               Service = {
-                ExecStart = "${cfg.package}/bin/borealis ${dirArgs} -b ${cfg.backend} run";
-                Restart = "on-failure";
-                RestartSec = 5;
+                Type = "oneshot";
+                EnvironmentFile = "-%t/uwsm/env_session.conf";
+                ExecStart = "${cfg.package}/bin/borealis ${dirArgs} -t ${cfg.target} -p ${cfg.policy} apply";
+              };
+            };
+
+            systemd.user.timers.borealis = {
+              Unit = {
+                Description = "Borealis Periodic Wallpaper Timer";
+                PartOf = ["graphical-session.target"];
+              };
+              Timer = {
+                OnStartupSec = "15s";
+                OnUnitActiveSec = cfg.interval;
+                Unit = "borealis.service";
               };
               Install = {
                 WantedBy = ["graphical-session.target"];
