@@ -245,6 +245,28 @@ class CatalogStore:
                     pass
         return {}
 
+    @staticmethod
+    def _iter_media_files(root_dir: Path, allowed_exts: Set[str]) -> List[Path]:
+        """Recursively yield media files under root_dir, following symlinked directories safely."""
+        found: List[Path] = []
+        visited_dirs: Set[Tuple[int, int]] = set()
+        for dirpath, dirnames, filenames in os.walk(root_dir, followlinks=True):
+            try:
+                dst = os.stat(dirpath)
+                key = (dst.st_dev, dst.st_ino)
+            except OSError:
+                dirnames[:] = []
+                continue
+            if key in visited_dirs:
+                dirnames[:] = []
+                continue
+            visited_dirs.add(key)
+            for fname in filenames:
+                p = Path(dirpath) / fname
+                if p.suffix.lower() in allowed_exts and p.is_file():
+                    found.append(p)
+        return found
+
     def sync(
         self,
         root_dirs: Sequence[Path],
@@ -286,9 +308,7 @@ class CatalogStore:
 
             manifest_meta = self._load_manifest(root_dir)
 
-            for p in root_dir.rglob("*"):
-                if not p.is_file() or p.suffix.lower() not in allowed_exts:
-                    continue
+            for p in self._iter_media_files(root_dir, allowed_exts):
 
                 resolved = p.resolve()
                 path_str = str(resolved)

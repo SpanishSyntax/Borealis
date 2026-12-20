@@ -85,7 +85,9 @@ def print_help() -> None:
 Usage: borealis [command] [options]
 
 Commands:
+  (no args)              Open interactive Prism Control Center (or status when non-TTY/--json)
   status                 Display live telemetry & scoring dashboard
+  list / ls              Show indexed wallpapers table (supports -n LIMIT)
   apply                  Smart rotation step (respects pause, pin, fullscreen, cooldown; --force)
   pick                   Evaluate & pick without applying (--path, --json, -q QUERY)
   next                   Immediately switch to next scored wallpaper (-q QUERY)
@@ -93,7 +95,7 @@ Commands:
   set [target]           Apply wallpaper by path, tag, mood, or search query (--pin)
   pause / resume         Pause or resume automatic 'apply'
   pin [target] / unpin   Lock current or specified wallpaper until unpinned
-  plugins [subcmd]       list | toggle | enable <p> | disable <p> | interval <p> <sec>
+  plugins [subcmd]       list | toggle | enable <p> | disable <p> | interval <p> <sec> (alias: plugin)
   policy [mode]          Inspect or change policy (adaptive, mirror, contrary, palette)
   target [name]          Inspect or change output target (auto, caelestia, awww, ...)
   search <query>         Full-text search across indexed wallpapers with OKLab metrics
@@ -123,7 +125,8 @@ Options:
         f"""{ui.badge()} {ui.bold("Atmospheric & Astronomical Dynamic Wallpaper Engine")}
 
 {ui.blue("Usage:")}
-  borealis [status] [options]        Display live telemetry dashboard
+  borealis                           Open interactive Control Center (catalog, tags, plugins, policy)
+  borealis status [options]          Display live telemetry dashboard
   borealis <command> [options]
 
 {ui.blue("Selection & Playback:")}
@@ -141,6 +144,7 @@ Options:
   target [name]                              Pick output target (auto / caelestia / awww / ...)
 
 {ui.blue("Catalog & Agent:")}
+  list [-n LIMIT]     Display indexed wallpapers table (aliases: ls, catalog)
   search <query>      Full-text search with OKLab brightness, warmth, and palette
   explain [-n TOP]    Inspect merged intent, bounds, and top-N candidate score breakdown
   tag [item] [tags]   Add/remove multi-axis tags (+mood:cozy -storm --clear --clear-axis --prev)
@@ -258,7 +262,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     add_color_args(p_pin)
     add_agent_args(p_pin)
 
-    p_plugins = subparsers.add_parser("plugins")
+    p_plugins = subparsers.add_parser("plugins", aliases=["plugin"])
     p_plugins.add_argument(
         "action",
         nargs="?",
@@ -269,6 +273,11 @@ def main(argv: Optional[List[str]] = None) -> int:
     p_plugins.add_argument("seconds", nargs="?", type=int, default=None)
     add_color_args(p_plugins)
     add_agent_args(p_plugins)
+
+    p_list = subparsers.add_parser("list", aliases=["ls", "catalog"])
+    p_list.add_argument("-n", "--limit", type=int, default=30)
+    add_color_args(p_list)
+    add_agent_args(p_list)
 
     p_policy = subparsers.add_parser("policy")
     p_policy.add_argument(
@@ -362,7 +371,13 @@ def main(argv: Optional[List[str]] = None) -> int:
         return 0
 
     setup_logging(args.verbose)
-    command = args.command or "status"
+    raw_command = args.command
+    if raw_command == "plugin":
+        command = "plugins"
+    elif raw_command in ("ls", "catalog"):
+        command = "list"
+    else:
+        command = raw_command
 
     if command == "mcp":
         from borealis.mcp import StdioMCPServer
@@ -381,8 +396,68 @@ def main(argv: Optional[List[str]] = None) -> int:
 
     engine = BorealisEngine(config)
     try:
+        if command is None:
+            if (
+                sys.stdin.isatty()
+                and not ui.is_json
+                and not ui.is_agent
+                and not getattr(ui, "is_toon", False)
+            ):
+                from borealis.interactive import run_interactive_hub
+
+                return run_interactive_hub(
+                    engine=engine,
+                    config=config,
+                    persist_setting=_persist_setting,
+                    offline=args.offline,
+                )
+            engine.print_status_dashboard(offline=args.offline)
+            return 0
+
         if command == "status":
             engine.print_status_dashboard(offline=args.offline)
+            return 0
+
+        if command == "list":
+            entries = sorted(
+                engine.catalog.list_entries(), key=lambda e: e.path.name.lower()
+            )
+            if ui.is_json or ui.is_agent:
+                print(
+                    json.dumps(
+                        {
+                            "count": len(entries),
+                            "items": [
+                                {
+                                    "path": str(e.path),
+                                    "name": e.path.name,
+                                    "media_type": e.media_type,
+                                    "brightness": e.brightness,
+                                    "warmth": e.warmth,
+                                    "weight": e.weight,
+                                    "tags": sorted(e.tags),
+                                }
+                                for e in entries[: args.limit]
+                            ],
+                        },
+                        indent=2,
+                    )
+                )
+                return 0
+            if not entries:
+                ui.warn(
+                    f"Catalog is empty. Put images/videos in {', '.join(str(d) for d in config.wallpaper_dirs)}."
+                )
+                return 0
+            from borealis.interactive import render_catalog_table
+
+            print(
+                render_catalog_table(
+                    entries,
+                    current_path=engine.current_path,
+                    limit=args.limit,
+                )
+            )
             return 0
 
         if command == "apply":

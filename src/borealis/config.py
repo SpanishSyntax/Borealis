@@ -67,13 +67,17 @@ class Config:
                 ]
 
         if not self.wallpaper_dirs:
+            pictures_wp = pathlib.Path.home() / "Pictures" / "Wallpapers"
+            xdg_wp = pathlib.Path.home() / ".local" / "share" / "wallpapers"
             local_wp = pathlib.Path("wallpapers").resolve()
-            if local_wp.is_dir():
+            if pictures_wp.is_dir():
+                self.wallpaper_dirs = [pictures_wp]
+            elif xdg_wp.is_dir():
+                self.wallpaper_dirs = [xdg_wp]
+            elif local_wp.is_dir():
                 self.wallpaper_dirs = [local_wp]
             else:
-                self.wallpaper_dirs = [
-                    pathlib.Path.home() / ".local" / "share" / "wallpapers"
-                ]
+                self.wallpaper_dirs = [pictures_wp]
 
         self.wallpaper_dir = (
             self.wallpaper_dirs[0] if self.wallpaper_dirs else pathlib.Path(".")

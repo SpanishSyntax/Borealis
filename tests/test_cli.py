@@ -1,5 +1,6 @@
 """Tests for Borealis CLI parsing, offline status, pick --path, tags, and plugins."""
 
+import json
 from pathlib import Path
 
 from PIL import Image
@@ -80,3 +81,62 @@ def test_cli_agent_mode(capsys):
     captured = capsys.readouterr()
     assert "-A, --agent" in captured.out
     assert "\033[" not in captured.out
+
+
+def test_cli_list_plugin_alias_and_interactive_hub(tmp_path: Path, monkeypatch, capsys):
+    wp_dir = tmp_path / "walls"
+    wp_dir.mkdir()
+    img = wp_dir / "alpine_dawn.png"
+    Image.new("RGB", (40, 40), (140, 170, 210)).save(img)
+
+    cfg = tmp_path / "borealis.toml"
+    cfg.write_text(
+        f"""
+[general]
+target = "none"
+policy = "adaptive"
+catalog_path = "{tmp_path / 'cat.db'}"
+state_dir = "{tmp_path / 'state'}"
+wallpaper_dirs = ["{wp_dir}"]
+""",
+        encoding="utf-8",
+    )
+
+    # `borealis list --json`
+    ret = main(["-c", str(cfg), "--offline", "list", "--json"])
+    assert ret == 0
+    data = json.loads(capsys.readouterr().out)
+    assert data["count"] == 1
+    assert data["items"][0]["name"] == "alpine_dawn.png"
+
+    # Singular `borealis plugin list --json` alias
+    ret = main(["-c", str(cfg), "--offline", "plugin", "list", "--json"])
+    assert ret == 0
+    pdata = json.loads(capsys.readouterr().out)
+    assert any(p["name"] == "solar" for p in pdata["plugins"])
+
+    # Interactive hub flow: open catalog -> pick wallpaper -> add tag -> back -> exit
+    from borealis.config import load_config
+    from borealis.engine import BorealisEngine
+    from borealis.interactive import run_interactive_hub
+    from borealis.cli import _persist_setting
+    import borealis.interactive as inter
+
+    select_seq = iter(["catalog", "add_tags", "back", "exit"])
+    search_seq = iter([str(img.resolve()), None])
+    prompt_seq = iter(["mood:serene time:dawn"])
+
+    monkeypatch.setattr(inter, "_safe_select", lambda *a, **kw: next(select_seq))
+    monkeypatch.setattr(inter, "_safe_searchbox", lambda *a, **kw: next(search_seq))
+    monkeypatch.setattr(inter, "_safe_prompt", lambda *a, **kw: next(prompt_seq))
+
+    loaded = load_config(str(cfg))
+    eng = BorealisEngine(loaded)
+    try:
+        assert run_interactive_hub(eng, loaded, _persist_setting, offline=True) == 0
+        entry = eng.catalog.get_entry(img)
+        assert entry is not None
+        assert "mood:serene" in entry.tags
+        assert "time:dawn" in entry.tags
+    finally:
+        eng.catalog.close()

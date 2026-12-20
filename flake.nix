@@ -62,17 +62,10 @@
           mainProgram = "borealis";
         };
       };
-
-      wallpapersPackage = pkgs.fetchzip {
-        url = "https://github.com/SpanishSyntax/Borealis/releases/download/v0.1.0/wallpapers.tar.gz";
-        hash = "sha256-S7mz5jrkJa2fF0B0zc/luO/c+rmRDLGzYfsrdamn040=";
-        stripRoot = false;
-      };
     in {
       packages = {
         default = borealisPackage;
         borealis = borealisPackage;
-        wallpapers = wallpapersPackage;
       };
 
       checks = {
@@ -149,7 +142,6 @@
 
           system = pkgs.stdenv.hostPlatform.system;
           defaultBorealis = self.packages.${system}.default;
-          defaultWallpapers = self.packages.${system}.wallpapers;
 
           finalSettings = lib.recursiveUpdate {
             general = {
@@ -160,14 +152,22 @@
           } cfg.settings;
 
           resolvedDirs =
-            (lib.optional cfg.includeDefaultWallpapers defaultWallpapers)
-            ++ (lib.optional (cfg.wallpaperDir != null) cfg.wallpaperDir)
+            (lib.optional (cfg.wallpaperDir != null) cfg.wallpaperDir)
             ++ cfg.extraWallpaperDirs;
 
-          dirArgs =
+          wrappedBorealis =
             if resolvedDirs == []
-            then "-d ${config.home.homeDirectory}/.local/share/wallpapers"
-            else lib.concatMapStringsSep " " (d: "-d ${toString d}") resolvedDirs;
+            then cfg.package
+            else
+              pkgs.symlinkJoin {
+                name = "borealis-wrapped";
+                paths = [cfg.package];
+                nativeBuildInputs = [pkgs.makeWrapper];
+                postBuild = ''
+                  wrapProgram $out/bin/borealis \
+                    --set-default BOREALIS_WALLPAPER_DIR "${lib.concatMapStringsSep ":" toString resolvedDirs}"
+                '';
+              };
         in {
           options.services.borealis = {
             enable = lib.mkEnableOption "Borealis atmospheric wallpaper engine";
@@ -178,16 +178,10 @@
               description = "The Borealis package to use.";
             };
 
-            includeDefaultWallpapers = lib.mkOption {
-              type = lib.types.bool;
-              default = true;
-              description = "Whether to include bundled curated wallpapers.";
-            };
-
             wallpaperDir = lib.mkOption {
               type = lib.types.nullOr (lib.types.either lib.types.path lib.types.str);
               default = null;
-              description = "Primary directory containing wallpapers.";
+              description = "Primary directory containing wallpapers (defaults to ~/Pictures/Wallpapers).";
             };
 
             extraWallpaperDirs = lib.mkOption {
@@ -229,7 +223,7 @@
 
           config = lib.mkIf cfg.enable {
             home.packages =
-              [cfg.package]
+              [wrappedBorealis]
               ++ lib.optional ((cfg.target == "awww" || cfg.target == "auto") && (pkgs ? awww)) pkgs.awww
               ++ lib.optional (cfg.target == "swww" && (pkgs ? swww)) pkgs.swww;
 
@@ -246,7 +240,7 @@
               Service = {
                 Type = "oneshot";
                 EnvironmentFile = "-%t/uwsm/env_session.conf";
-                ExecStart = "${cfg.package}/bin/borealis ${dirArgs} -t ${cfg.target} -p ${cfg.policy} apply";
+                ExecStart = "${wrappedBorealis}/bin/borealis -t ${cfg.target} -p ${cfg.policy} apply";
               };
             };
 

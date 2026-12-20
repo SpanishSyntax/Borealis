@@ -33,7 +33,9 @@ Signal Plugins (per-plugin SQLite TTL cache)
 ## Quick Usage
 
 ```bash
-borealis                      # Live telemetry & scoring dashboard
+borealis                      # Interactive Prism Control Center (browse DB, edit tags, toggle plugins/policy)
+borealis status               # Live telemetry & scoring dashboard
+borealis list                 # Indexed wallpapers table (OKLab metrics + tags)
 borealis apply                # Smart rotation step (respects pause, pin, fullscreen, cooldown)
 borealis pick --path          # Print best wallpaper path without applying (pipe-friendly)
 borealis next                 # Immediately switch to next wallpaper
@@ -41,7 +43,7 @@ borealis prev                 # Revert to previous wallpaper in history
 borealis set <path|tag|query> # Apply a specific wallpaper or match (--pin to lock)
 borealis pause / resume       # Pause or resume automatic `apply`
 borealis pin / unpin          # Lock current wallpaper until unpinned
-borealis plugins toggle       # Interactive Prism UI to toggle signal plugins
+borealis plugins toggle       # Interactive Prism UI to toggle signal plugins (alias: plugin)
 borealis policy               # Interactive Prism UI to pick policy (adaptive/mirror/contrary/palette)
 borealis target               # Interactive Prism UI to pick output target
 borealis search <query>       # Full-text search with OKLab brightness, warmth, and palette

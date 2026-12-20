@@ -4,7 +4,9 @@
 
 | Command | Description |
 |---|---|
-| `borealis` / `status` | Live telemetry & scoring dashboard |
+| `borealis` | Interactive Prism Control Center (browse DB table/searchbox, edit tags, toggle plugins/policy/target) |
+| `borealis status` | Live telemetry & scoring dashboard |
+| `borealis list [-n N]` | Tabular view of indexed wallpapers (`ls`, `catalog` aliases) |
 | `borealis apply [--force]` | Smart rotation step for timers/cron (respects `pause`, `pin`, fullscreen, `cooldown`) |
 | `borealis pick [--path]` | Evaluate & pick without applying (`--path` prints bare path for scripts) |
 | `borealis next [-q QUERY]` | Immediately switch to the next scored wallpaper (bypasses cooldown/pause) |
@@ -12,7 +14,7 @@
 | `borealis set [item] [--pin]` | Apply a specific file path, tag, mood, or FTS5 search query |
 | `borealis pause` / `resume` | Pause or resume automatic `apply` (persisted in SQLite) |
 | `borealis pin [item]` / `unpin` | Lock current or specified wallpaper until unpinned |
-| `borealis plugins [subcmd]` | `list` \| `toggle` (Prism UI) \| `enable <p>` \| `disable <p>` \| `interval <p> <sec>` |
+| `borealis plugins [subcmd]` | `list` \| `toggle` (Prism UI) \| `enable <p>` \| `disable <p>` \| `interval <p> <sec>` (alias: `plugin`) |
 | `borealis policy [mode]` | Inspect or pick policy (`adaptive`, `mirror`, `contrary`, `palette`) |
 | `borealis target [name]` | Inspect or pick target (`auto`, `caelestia`, `awww`, `swww`, `hyprpaper`, `command`, `none`) |
 | `borealis explain [-n TOP]` | Inspect merged target vector, clamp bounds, signed tags, and top-N score breakdowns |

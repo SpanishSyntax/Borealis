@@ -144,3 +144,19 @@ def test_multidimensional_tags_survive_file_move_and_export_import(tmp_path: Pat
             store2.close()
     finally:
         store.close()
+
+
+def test_catalog_sync_follows_symlinked_directories(tmp_path: Path):
+    external = tmp_path / "external_pack"
+    img = _make_png(external / "fjord.png", (40, 80, 120))
+    wp_dir = tmp_path / "walls"
+    wp_dir.mkdir()
+    (wp_dir / "linked_pack").symlink_to(external)
+
+    store = CatalogStore(db_path=tmp_path / "sym.db")
+    try:
+        stats = store.sync([wp_dir])
+        assert stats["total"] == 1
+        assert store.get_entry(img) is not None
+    finally:
+        store.close()

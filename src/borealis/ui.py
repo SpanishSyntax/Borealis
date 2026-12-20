@@ -27,9 +27,11 @@ from prism import (
 )
 
 try:
-    from prism import get_toon_env
+    from prism import get_toon_env, render_table, searchbox
 except ImportError:
     get_toon_env = None  # type: ignore
+    render_table = None  # type: ignore
+    searchbox = None  # type: ignore
 
 ui = UI(app_name="borealis", icon="🌌", badge_color="1;36")
 
@@ -50,6 +52,8 @@ __all__ = [
     "get_toon_env",
     "render_panel",
     "render_error_panel",
+    "render_table",
+    "searchbox",
     "prompt_input",
     "confirm_input",
     "select_menu",

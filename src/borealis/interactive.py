@@ -1,0 +1,598 @@
+"""Interactive Prism Control Center & Catalog Editor for bare `borealis`."""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
+
+from borealis.catalog.store import CatalogEntry
+from borealis.config import Config
+from borealis.engine import BorealisEngine
+from borealis.targets import TargetDispatcher
+from borealis.ui import ui
+
+PersistFn = Callable[[BorealisEngine, str, str, Any], Tuple[str, str]]
+
+POLICY_DESCRIPTIONS: List[Tuple[str, str]] = [
+    ("adaptive", "adaptive  — mirror nice weather, contrary on cold/haze/stress/fatigue"),
+    ("mirror", "mirror    — strictly match weather, AQI, stress, and light"),
+    ("contrary", "contrary  — offset gloomy/cold/stressful conditions with warm calm tones"),
+    ("palette", "palette   — lock selection to your configured hex color palette"),
+]
+
+TARGET_DESCRIPTIONS: List[Tuple[str, str]] = [
+    ("auto", "auto      — Caelestia Shell when running, else awww fallback"),
+    ("caelestia", "caelestia — native Quickshell GPU shader + video + Material You"),
+    ("awww", "awww      — Wayland awww-daemon (images & animated GIFs)"),
+    ("swww", "swww      — Wayland swww-daemon"),
+    ("hyprpaper", "hyprpaper — Hyprland native hyprpaper (auto-unloads old frames)"),
+    ("command", "command   — custom safe argv template in [target]"),
+    ("none", "none      — state files only (~/.local/state/borealis/current.json)"),
+]
+
+
+def _safe_select(
+    title: str, options: Sequence[Any], default_index: int = 0
+) -> Optional[str]:
+    try:
+        return ui.select(title, options, default_index=default_index)
+    except (KeyboardInterrupt, SystemExit):
+        return None
+
+
+def _safe_multiselect(
+    title: str,
+    options: Sequence[Any],
+    preselected: Optional[set[str]] = None,
+) -> Optional[List[str]]:
+    try:
+        return list(ui.multiselect(title, options, preselected=preselected or set()))
+    except (KeyboardInterrupt, SystemExit):
+        return None
+
+
+def _safe_searchbox(
+    title: str,
+    options: Sequence[Any],
+    prompt: str = "borealis ❯ ",
+    placeholder: str = "Type to filter...",
+    limit: int = 12,
+) -> Optional[str]:
+    if not options:
+        return None
+    try:
+        if hasattr(ui, "searchbox"):
+            return ui.searchbox(
+                title=title,
+                options=options,
+                prompt=prompt,
+                placeholder=placeholder,
+                limit=limit,
+            )
+        return ui.select(title, options)
+    except (KeyboardInterrupt, SystemExit):
+        return None
+
+
+def _safe_prompt(message: str, default: str = "") -> Optional[str]:
+    try:
+        return ui.prompt(message, default=default)
+    except (KeyboardInterrupt, SystemExit):
+        return None
+
+
+def _safe_confirm(message: str, default: bool = False) -> bool:
+    try:
+        return bool(ui.confirm(message, default=default))
+    except (KeyboardInterrupt, SystemExit):
+        return False
+
+
+def _format_tags_compact(tags: Sequence[str], max_items: int = 4) -> str:
+    ordered = sorted(tags)
+    if not ordered:
+        return "—"
+    if len(ordered) <= max_items:
+        return ", ".join(ordered)
+    return ", ".join(ordered[:max_items]) + f" +{len(ordered) - max_items}"
+
+
+def _group_tags_by_axis(tags: Sequence[str]) -> Dict[str, List[str]]:
+    grouped: Dict[str, List[str]] = {}
+    for raw in sorted(tags):
+        if ":" in raw:
+            ax, val = raw.split(":", 1)
+        else:
+            ax, val = "general", raw
+        grouped.setdefault(ax, []).append(val)
+    return grouped
+
+
+def _render_item_card(entry: CatalogEntry, is_current: bool, is_pinned: bool) -> None:
+    badges: List[str] = []
+    if is_current:
+        badges.append(ui.bold_green("ACTIVE"))
+    if is_pinned:
+        badges.append(ui.yellow("PINNED"))
+    badge_str = f"  [{' | '.join(badges)}]" if badges else ""
+
+    dim_str = f"{entry.width}x{entry.height}" if entry.width and entry.height else "unknown"
+    shown_str = f"  |  {ui.bold('Shown:')} {entry.show_count}x" if entry.show_count else ""
+    pal_str = " ".join(entry.palette[:5]) if entry.palette else "—"
+
+    lines = [
+        f"{ui.bold('File:')}       {ui.bold_cyan(entry.path.name)}{badge_str}",
+        f"{ui.bold('Path:')}       {ui.dim(str(entry.path))}",
+        f"{ui.bold('Media:')}      {entry.media_type} ({dim_str})  |  {ui.bold('Weight:')} {entry.weight:.2f}{shown_str}",
+        f"{ui.bold('OKLab:')}      L={entry.brightness:.2f}  W={entry.warmth:+.2f}  C={entry.chroma:.2f}  B={entry.busyness:.2f}",
+        f"{ui.bold('Palette:')}    {ui.dim(pal_str)}",
+    ]
+    if entry.artist or (entry.source and entry.source != "local"):
+        lines.append(
+            f"{ui.bold('Meta:')}       artist={entry.artist or '—'}  source={entry.source or 'local'}"
+        )
+
+    grouped = _group_tags_by_axis(list(entry.tags))
+    if not grouped:
+        lines.append(f"{ui.bold('Tags:')}       {ui.dim('(none)')}")
+    else:
+        lines.append(f"{ui.bold('Tags:')}")
+        for ax, vals in sorted(grouped.items()):
+            lines.append(f"  {ui.magenta(f'[{ax}]'):<14} {', '.join(vals)}")
+
+    ui.panel("WALLPAPER INSPECTOR", lines)
+
+
+def _inspect_and_edit_item(engine: BorealisEngine, path: Path) -> None:
+    """Interactive loop to inspect, apply, pin, and edit multi-axis tags on one wallpaper."""
+    while True:
+        entry = engine.catalog.get_entry(path)
+        if entry is None:
+            ui.warn(f"Wallpaper no longer in catalog: {path.name}")
+            return
+
+        is_current = engine.current_path is not None and engine.current_path.resolve() == entry.path.resolve()
+        is_pinned = engine.pinned_path is not None and engine.pinned_path.resolve() == entry.path.resolve()
+        print()
+        _render_item_card(entry, is_current=is_current, is_pinned=is_pinned)
+
+        grouped = _group_tags_by_axis(list(entry.tags))
+        actions: List[Tuple[str, str, str]] = [
+            ("apply", "Apply Now", "Switch desktop wallpaper immediately"),
+            ("pin", "Apply & Pin", "Switch and lock until unpinned"),
+            ("add_tags", "Add Tags (+axis:value)", "Append multi-axis tags (e.g. mood:cozy weather:rain)"),
+        ]
+        if entry.tags:
+            actions.append(
+                ("remove_tags", "Remove Specific Tags", "Uncheck/select individual tags to remove")
+            )
+            actions.append(
+                ("clear_axis", "Clear Tag Category (Axis)", f"Remove an entire axis ({', '.join(sorted(grouped))})")
+            )
+            actions.append(
+                ("clear_all", "Clear ALL Tags", "Remove every tag from this wallpaper")
+            )
+        actions.append(("weight", f"Set Weight (current: {entry.weight:.2f})", "Boost (>1.0) or lower (<1.0) selection odds"))
+        actions.append(("back", "← Back to Catalog", "Return to catalog browser"))
+
+        choice = _safe_select(f"Actions for {entry.path.name}:", actions)
+        if not choice or choice == "back":
+            return
+
+        if choice == "apply":
+            res = engine.set_wallpaper(entry.path, pin=False)
+            if res.get("applied"):
+                ui.success(f"Applied {ui.bold(entry.path.name)}")
+            else:
+                ui.error(f"Apply failed: {res}")
+        elif choice == "pin":
+            res = engine.set_wallpaper(entry.path, pin=True)
+            if res.get("applied"):
+                ui.success(f"Applied & pinned {ui.bold(entry.path.name)}")
+            else:
+                ui.error(f"Pin failed: {res}")
+        elif choice == "add_tags":
+            raw = _safe_prompt("Enter tags (space/comma separated, e.g. mood:cozy weather:rain)")
+            if raw and raw.strip():
+                tokens = [
+                    tok.lstrip("+").strip()
+                    for tok in raw.replace(",", " ").split()
+                    if tok.lstrip("+").strip()
+                ]
+                if tokens:
+                    engine.catalog.update_tags(entry.path, add=tokens)
+                    ui.success(f"Added: {', '.join(tokens)}")
+        elif choice == "remove_tags":
+            tag_opts = [(t, t) for t in sorted(entry.tags)]
+            to_rm = _safe_multiselect(
+                "Select tags to REMOVE (Space to mark, Enter to apply):",
+                tag_opts,
+                preselected=set(),
+            )
+            if to_rm:
+                engine.catalog.update_tags(entry.path, remove=to_rm)
+                ui.success(f"Removed: {', '.join(to_rm)}")
+        elif choice == "clear_axis":
+            ax_opts = [
+                (ax, f"[{ax}]", ", ".join(vals))
+                for ax, vals in sorted(grouped.items())
+            ]
+            ax = _safe_select("Select tag category (axis) to clear:", ax_opts)
+            if ax:
+                engine.catalog.update_tags(entry.path, clear_axes=[ax])
+                ui.success(f"Cleared axis [{ax}]")
+        elif choice == "clear_all":
+            if _safe_confirm(f"Remove ALL {len(entry.tags)} tags from {entry.path.name}?", default=False):
+                engine.catalog.update_tags(entry.path, clear_all=True)
+                ui.success("Cleared all tags.")
+        elif choice == "weight":
+            raw_w = _safe_prompt("Selection weight (e.g. 0.5, 1.0, 1.5)", default=f"{entry.weight:.2f}")
+            if raw_w and raw_w.strip():
+                try:
+                    w = max(0.05, float(raw_w.strip()))
+                    engine.catalog.update_tags(entry.path, weight=w)
+                    ui.success(f"Weight set to {w:.2f}")
+                except ValueError:
+                    ui.error(f"Invalid number: {raw_w}")
+
+
+def render_catalog_table(
+    entries: Sequence[CatalogEntry],
+    title: str = "BOREALIS CATALOG",
+    current_path: Optional[Path] = None,
+    limit: int = 25,
+) -> str:
+    """Render a Prism table of catalog entries."""
+    rows: List[List[str]] = []
+    cur_res = current_path.resolve() if current_path else None
+    for e in entries[:limit]:
+        marker = "★ " if cur_res and e.path.resolve() == cur_res else ""
+        mtype = "VID" if e.media_type == "video" else ("GIF" if e.media_type == "gif" else "IMG")
+        rows.append(
+            [
+                f"{marker}{e.path.name}",
+                mtype,
+                f"{e.brightness:.2f}",
+                f"{e.warmth:+.2f}",
+                f"{e.weight:.1f}",
+                _format_tags_compact(list(e.tags), max_items=3),
+            ]
+        )
+    if hasattr(ui, "table"):
+        return ui.table(
+            headers=["Wallpaper", "Type", "Luma", "Warmth", "Wt", "Tags"],
+            rows=rows,
+            alignments=["left", "center", "right", "right", "right", "left"],
+            title=f"{title} ({len(entries)} items{f', showing {limit}' if len(entries) > limit else ''})",
+        )
+    lines = [
+        f"{r[0]:<36} {r[1]:<4} L={r[2]} W={r[3]} w={r[4]}  {r[5]}"
+        for r in rows
+    ]
+    return "\n".join(lines) + "\n"
+
+
+def _browse_catalog(
+    engine: BorealisEngine,
+    filter_tag: Optional[str] = None,
+) -> None:
+    """Interactive DB catalog browser: table preview + live fuzzy searchbox + item editor."""
+    while True:
+        if filter_tag:
+            entries = engine.catalog.search(filter_tag, limit=500)
+            title = f"Catalog (tag: {filter_tag})"
+        else:
+            entries = engine.catalog.list_entries()
+            title = "Borealis Wallpaper Catalog"
+
+        if not entries:
+            ui.warn(
+                f"No wallpapers found{f' matching {filter_tag!r}' if filter_tag else ''}. "
+                f"Check wallpaper_dirs ({', '.join(str(d) for d in engine.config.wallpaper_dirs)})."
+            )
+            return
+
+        # Put currently active wallpaper at top for instant access
+        cur_res = engine.current_path.resolve() if engine.current_path else None
+        entries = sorted(
+            entries,
+            key=lambda e: (
+                0 if (cur_res and e.path.resolve() == cur_res) else 1,
+                e.path.name.lower(),
+            ),
+        )
+
+        print()
+        print(
+            render_catalog_table(
+                entries,
+                title=title.upper(),
+                current_path=engine.current_path,
+                limit=15,
+            )
+        )
+
+        options: List[Tuple[str, str, str]] = []
+        for e in entries:
+            is_cur = cur_res is not None and e.path.resolve() == cur_res
+            prefix = "★ " if is_cur else ""
+            mtype = "VID" if e.media_type == "video" else ("GIF" if e.media_type == "gif" else "IMG")
+            tags_str = _format_tags_compact(list(e.tags), max_items=5)
+            desc = f"[{mtype}] L={e.brightness:.2f} W={e.warmth:+.2f} w={e.weight:.1f} | {tags_str}"
+            options.append((str(e.path), f"{prefix}{e.path.name}", desc))
+
+        picked = _safe_searchbox(
+            title=f"{title} — Select a wallpaper to inspect/tag (Esc to go back)",
+            options=options,
+            prompt="catalog ❯ ",
+            placeholder="Type filename, axis:tag, or media type...",
+            limit=12,
+        )
+        if not picked:
+            return
+        _inspect_and_edit_item(engine, Path(picked))
+
+
+def _browse_tags(engine: BorealisEngine) -> None:
+    """Display tag categories table and drill into any tag."""
+    while True:
+        axes_map = engine.catalog.get_axes_summary()
+        if not axes_map:
+            ui.info("No tags in catalog yet. Open 'Browse & Tag Wallpapers' to tag items.")
+            return
+
+        rows: List[List[str]] = []
+        search_opts: List[Tuple[str, str, str]] = []
+        for ax, vals in axes_map.items():
+            total_uses = sum(vals.values())
+            preview = ", ".join(f"{v}({c})" for v, c in list(vals.items())[:6])
+            rows.append([ax, str(len(vals)), str(total_uses), preview])
+            for val, count in vals.items():
+                full_tag = val if ax == "general" else f"{ax}:{val}"
+                search_opts.append((full_tag, full_tag, f"[{ax}] {count} wallpaper(s)"))
+
+        print()
+        if hasattr(ui, "table"):
+            print(
+                ui.table(
+                    headers=["Axis", "Unique", "Uses", "Top Values"],
+                    rows=rows,
+                    alignments=["left", "right", "right", "left"],
+                    title="TAG CATEGORIES (AXES)",
+                )
+            )
+        else:
+            ui.panel(
+                "TAG CATEGORIES (AXES)",
+                [f"{r[0]:<14} {r[2]:>3} uses — {r[3]}" for r in rows],
+            )
+
+        picked_tag = _safe_searchbox(
+            title="Pick a tag to view & edit matching wallpapers (Esc to go back)",
+            options=search_opts,
+            prompt="tag ❯ ",
+            placeholder="Filter by axis or tag value...",
+            limit=12,
+        )
+        if not picked_tag:
+            return
+        _browse_catalog(engine, filter_tag=picked_tag)
+
+
+def _show_explain(engine: BorealisEngine, offline: bool = False) -> None:
+    data = engine.explain(limit=10, offline=offline)
+    intent = data["intent"]
+    bounds_str = ", ".join(f"{k}={v}" for k, v in intent.get("bounds", {}).items()) or "none"
+    tags_str = ", ".join(f"{k}:{v:+.1f}" for k, v in intent.get("tags", {}).items()) or "none"
+
+    print()
+    ui.panel(
+        f"SCORING EXPLAIN ({data['candidate_count']} candidates)",
+        [
+            f"{ui.bold('Policy / Mood:')}  {ui.magenta(str(intent['mood']))} via {ui.cyan(str(data['policy']))} ({ui.dim(str(intent['reason']))})",
+            f"{ui.bold('Target Vector:')}  L={intent['brightness']}  W={intent['warmth']:+}  C={intent['chroma']}  B={intent['busyness']}",
+            f"{ui.bold('Clamp Bounds:')}   {ui.dim(bounds_str)}",
+            f"{ui.bold('Signed Tags:')}    {ui.dim(tags_str)}",
+            f"{ui.bold('Contributors:')}   {ui.dim(', '.join(intent.get('contributors', [])))}",
+            f"{ui.bold('Formula:')}        {ui.dim(str(data['formula']))}",
+        ],
+    )
+    top = data.get("top", [])
+    if top and hasattr(ui, "table"):
+        rows = [
+            [
+                str(idx),
+                f"{item['score']:.3f}",
+                f"{item['visual_score']:.2f}",
+                f"{item['tag_score']:.2f}",
+                f"{item['palette_score']:.2f}",
+                f"{item['recency_penalty']:.2f}",
+                item["name"],
+            ]
+            for idx, item in enumerate(top, 1)
+        ]
+        print(
+            ui.table(
+                headers=["#", "Score", "Vis", "Tag", "Pal", "Rec", "Wallpaper"],
+                rows=rows,
+                alignments=["right", "right", "right", "right", "right", "right", "left"],
+                title="TOP SCORED CANDIDATES",
+            )
+        )
+
+
+def _toggle_plugins(engine: BorealisEngine, persist_setting: PersistFn) -> None:
+    plist = engine.bus.list_plugins()
+    options = [
+        (p["name"], f"{p['name']:<14} (ttl={p['ttl']}s) — {p['description']}")
+        for p in plist
+    ]
+    preselected = {p["name"] for p in plist if p["enabled"]}
+    selected = _safe_multiselect(
+        "Toggle Signal Plugins (Space to toggle, Enter to save, Esc to cancel):",
+        options,
+        preselected=preselected,
+    )
+    if selected is None:
+        return
+    sel_set = set(selected)
+    where = ""
+    for p_obj in engine.bus.plugins:
+        want = p_obj.name in sel_set
+        if want != p_obj.enabled:
+            p_obj.enabled = want
+            where, _ = persist_setting(engine, f"plugins.{p_obj.name}", "enabled", want)
+    if where:
+        ui.success(f"Updated enabled plugins ({where}).")
+    else:
+        ui.info("No plugin changes made.")
+
+
+def _choose_policy(engine: BorealisEngine, persist_setting: PersistFn) -> None:
+    idx = next(
+        (i for i, (k, _) in enumerate(POLICY_DESCRIPTIONS) if k == engine.config.policy_mode),
+        0,
+    )
+    mode = _safe_select("Select Borealis Selection Policy:", POLICY_DESCRIPTIONS, default_index=idx)
+    if not mode:
+        return
+    engine.config.policy_mode = mode
+    where, loc = persist_setting(engine, "general", "policy", mode)
+    persist_setting(engine, "policy", "mode", mode)
+    ui.success(f"Policy set to '{ui.cyan(mode)}' ({where}: {loc})")
+
+
+def _choose_target(engine: BorealisEngine, persist_setting: PersistFn) -> None:
+    idx = next(
+        (i for i, (k, _) in enumerate(TARGET_DESCRIPTIONS) if k == engine.config.target_name),
+        0,
+    )
+    tname = _safe_select(
+        f"Select Output Target (current resolves to '{engine.target.resolve_target()}'):",
+        TARGET_DESCRIPTIONS,
+        default_index=idx,
+    )
+    if not tname:
+        return
+    engine.config.target_name = tname
+    engine.target = TargetDispatcher(
+        name=tname,
+        options=engine.config.target_config,
+        state_dir=engine.config.state_dir,
+    )
+    where, loc = persist_setting(engine, "general", "target", tname)
+    ui.success(f"Target set to '{ui.cyan(tname)}' ({where}: {loc})")
+
+
+def run_interactive_hub(
+    engine: BorealisEngine,
+    config: Config,
+    persist_setting: PersistFn,
+    offline: bool = False,
+) -> int:
+    """Interactive Prism Control Center launched by bare `borealis`."""
+    while True:
+        cur_name = engine.current_path.name if engine.current_path else "none"
+        resolved_target = engine.target.resolve_target()
+        dirs_str = ", ".join(str(d) for d in config.wallpaper_dirs)
+        state_bits: List[str] = []
+        if engine.paused:
+            state_bits.append(ui.yellow("PAUSED"))
+        if engine.pinned_path:
+            state_bits.append(ui.yellow(f"PINNED: {engine.pinned_path.name}"))
+        state_str = " | ".join(state_bits) if state_bits else ui.green("ACTIVE")
+
+        print()
+        ui.panel(
+            "BOREALIS CONTROL CENTER",
+            [
+                f"{ui.bold('Active Wall:')}  {ui.bold_cyan(cur_name)}",
+                f"{ui.bold('Engine:')}       policy={ui.cyan(engine.config.policy_mode)}  |  target={ui.cyan(resolved_target)} ({engine.config.target_name})  |  {state_str}",
+                f"{ui.bold('Catalog:')}      {engine.indexed_count} assets  ({ui.dim(dirs_str)})",
+            ],
+            border_color="1;36",
+        )
+
+        pause_label = "Resume Rotation" if engine.paused else "Pause Rotation"
+        pin_label = "Unpin Current Wallpaper" if engine.pinned_path else "Pin Current Wallpaper"
+
+        actions: List[Tuple[str, str, str]] = [
+            ("catalog", "Browse & Tag Wallpapers (DB)", f"Fuzzy-search {engine.indexed_count} items, inspect OKLab, edit multi-axis tags"),
+            ("tags", "Browse Tags by Category (Axes)", "View tag axes table & drill into matching wallpapers"),
+            ("next", "Next Wallpaper", "Immediately switch to next scored wallpaper"),
+            ("prev", "Previous Wallpaper", "Revert to previous wallpaper in history"),
+            ("apply", "Apply Smart Pick", "Run full signal evaluation & apply now (--force)"),
+            ("explain", "Explain Scoring", "Inspect target vector, clamp bounds, and top-10 candidate scores"),
+            ("plugins", "Toggle Signal Plugins", "Enable or disable environmental, system, desktop, and music plugins"),
+            ("policy", f"Change Policy ({engine.config.policy_mode})", "Switch between adaptive, mirror, contrary, and palette"),
+            ("target", f"Change Target ({engine.config.target_name})", "Switch between auto, caelestia, awww, hyprpaper, command, none"),
+            ("pause_toggle", pause_label, "Toggle automatic timer rotation pause"),
+            ("pin_toggle", pin_label, "Lock or unlock the active wallpaper"),
+            ("status", "Live Telemetry Dashboard", "Fetch full weather, solar, lunar, AQI, space, and system signals"),
+            ("index", "Re-index Catalog", "Scan wallpaper directories for new or modified media"),
+            ("exit", "Exit", "Close Borealis Control Center"),
+        ]
+
+        choice = _safe_select("Borealis Quick Actions:", actions)
+        if not choice or choice == "exit":
+            return 0
+
+        if choice == "catalog":
+            _browse_catalog(engine)
+        elif choice == "tags":
+            _browse_tags(engine)
+        elif choice == "next":
+            res = engine.next_wallpaper(offline=offline)
+            if res.get("applied") and res.get("wallpaper"):
+                ui.success(
+                    f"Switched to {ui.bold(Path(res['wallpaper']).name)} | Mood: {ui.cyan(str(res.get('mood')))} | Score: {res.get('score')}"
+                )
+            else:
+                ui.error(f"Failed to switch: {res.get('reason') or res}")
+        elif choice == "prev":
+            res = engine.prev_wallpaper()
+            if res.get("applied") and res.get("wallpaper"):
+                ui.success(f"Reverted to {ui.bold(Path(res['wallpaper']).name)}")
+            else:
+                ui.warn(str(res.get("reason", "No previous wallpaper in history")))
+        elif choice == "apply":
+            res = engine.apply(force=True, offline=offline)
+            if res.get("applied") and res.get("wallpaper"):
+                ui.success(
+                    f"Applied {ui.bold(Path(res['wallpaper']).name)} | Mood: {ui.cyan(str(res.get('mood')))} | Score: {res.get('score')}"
+                )
+            else:
+                ui.warn(str(res.get("reason") or res))
+        elif choice == "explain":
+            _show_explain(engine, offline=offline)
+        elif choice == "plugins":
+            _toggle_plugins(engine, persist_setting)
+        elif choice == "policy":
+            _choose_policy(engine, persist_setting)
+        elif choice == "target":
+            _choose_target(engine, persist_setting)
+        elif choice == "pause_toggle":
+            if engine.paused:
+                engine.resume()
+                ui.success("Automatic rotation resumed.")
+            else:
+                engine.pause()
+                ui.warn("Automatic rotation paused.")
+        elif choice == "pin_toggle":
+            if engine.pinned_path:
+                engine.unpin()
+                ui.success("Wallpaper unpinned.")
+            elif engine.current_path:
+                engine.pin(engine.current_path)
+                ui.success(f"Pinned {ui.bold(engine.current_path.name)}")
+            else:
+                ui.warn("No active wallpaper to pin.")
+        elif choice == "status":
+            print()
+            engine.print_status_dashboard(offline=offline)
+        elif choice == "index":
+            force = _safe_confirm("Force full visual re-analysis of all files?", default=False)
+            stats = engine.sync_catalog(force_reanalyze=force)
+            ui.success(
+                f"Indexed {stats['total']} assets (added={stats['added']}, updated={stats['updated']}, unchanged={stats['unchanged']}, removed={stats['removed']})."
+            )
