@@ -165,6 +165,14 @@ class CatalogStore:
                 key TEXT PRIMARY KEY,
                 value_json TEXT NOT NULL
             );
+
+            CREATE TABLE IF NOT EXISTS item_annotations (
+                content_hash TEXT PRIMARY KEY,
+                tags_json TEXT NOT NULL DEFAULT '[]',
+                weight REAL,
+                artist TEXT,
+                source TEXT
+            );
             """
         )
         self._conn.commit()
@@ -249,10 +257,22 @@ class CatalogStore:
             allowed_exts |= VIDEO_EXTENSIONS
 
         cur = self._conn.cursor()
-        existing_meta: Dict[str, Tuple[float, int]] = {
-            row["path"]: (float(row["mtime"]), int(row["size_bytes"]))
-            for row in cur.execute("SELECT path, mtime, size_bytes FROM wallpapers")
+        existing_meta: Dict[str, Tuple[float, int, str]] = {
+            row["path"]: (float(row["mtime"]), int(row["size_bytes"]), str(row["content_hash"]))
+            for row in cur.execute("SELECT path, mtime, size_bytes, content_hash FROM wallpapers")
         }
+        annotations: Dict[str, Dict[str, Any]] = {}
+        for arow in cur.execute("SELECT * FROM item_annotations"):
+            try:
+                atags = [str(t).lower() for t in json.loads(arow["tags_json"] or "[]")]
+            except Exception:
+                atags = []
+            annotations[str(arow["content_hash"])] = {
+                "tags": atags,
+                "weight": arow["weight"],
+                "artist": arow["artist"],
+                "source": arow["source"],
+            }
 
         seen_paths: Set[str] = set()
         added = 0
@@ -291,12 +311,9 @@ class CatalogStore:
                     unchanged += 1
                     continue
 
-                # Gather tags from clean metadata sources: folder path, manifest, and JSON sidecar
+                # Gather tags from manifest, sidecar, and hash-keyed user annotations
                 tags: Set[str] = set()
                 rel_path = p.relative_to(root_dir)
-                if len(rel_path.parts) > 1:
-                    for part in rel_path.parts[:-1]:
-                        tags.add(part.lower())
 
                 weight = 1.0
                 source = "local"
@@ -326,11 +343,21 @@ class CatalogStore:
                         if k not in ("tags", "weight", "source", "artist")
                     }
 
-                if not tags:
-                    tags.add("general")
-
                 features = analyze_media(resolved)
                 content_hash = _fast_file_hash(resolved, st.st_size)
+
+                # Merge persistent content_hash annotations (survives file moves & renames!)
+                ann = annotations.get(content_hash)
+                if ann:
+                    for t in ann["tags"]:
+                        if t:
+                            tags.add(t)
+                    if ann["weight"] is not None:
+                        weight = float(ann["weight"])
+                    if ann["artist"]:
+                        artist = str(ann["artist"])
+                    if ann["source"]:
+                        source = str(ann["source"])
 
                 # Preserve user state if updating an existing path
                 cur.execute(
@@ -387,7 +414,7 @@ class CatalogStore:
                     "INSERT INTO wallpapers_fts (path, tags, filename, artist, source) VALUES (?, ?, ?, ?, ?)",
                     (
                         path_str,
-                        " ".join(sorted(tags)),
+                        self._fts_tag_text(tags),
                         resolved.stem.replace("_", " ").replace("-", " "),
                         artist,
                         source,
@@ -430,15 +457,236 @@ class CatalogStore:
         ).fetchone()
         return self._row_to_entry(row) if row else None
 
+    @staticmethod
+    def _fts_tag_text(tags: Set[str]) -> str:
+        """Flatten axis:value tags into searchable tokens (both 'mood_cozy' and 'mood cozy')."""
+        tokens: List[str] = []
+        for t in sorted(tags):
+            tokens.append(t)
+            if ":" in t:
+                axis, val = t.split(":", 1)
+                tokens.append(f"{axis}_{val}")
+                tokens.append(axis)
+                tokens.append(val)
+        return " ".join(tokens)
+
+    def resolve_item(self, ref: str) -> List[CatalogEntry]:
+        """Resolve a wallpaper by exact path, exact filename, stem, or case-insensitive substring."""
+        cand = Path(ref).expanduser()
+        if cand.is_file():
+            entry = self.get_entry(cand)
+            if entry:
+                return [entry]
+
+        ref_lower = ref.strip().lower()
+        entries = self.list_entries(include_excluded=True)
+        exact_name = [e for e in entries if e.path.name.lower() == ref_lower]
+        if exact_name:
+            return exact_name
+        exact_stem = [e for e in entries if e.path.stem.lower() == ref_lower]
+        if exact_stem:
+            return exact_stem
+        substr = [e for e in entries if ref_lower in e.path.name.lower()]
+        if substr:
+            return substr
+        return self.search(ref, limit=15)
+
+    def update_tags(
+        self,
+        path: Path | str,
+        add: Optional[Sequence[str]] = None,
+        remove: Optional[Sequence[str]] = None,
+        clear_axes: Optional[Sequence[str]] = None,
+        clear_all: bool = False,
+        weight: Optional[float] = None,
+    ) -> Optional[CatalogEntry]:
+        """Mutate multi-dimensional tags on an entry and persist by content_hash."""
+        entry = self.get_entry(path)
+        if not entry:
+            return None
+
+        tags = set() if clear_all else set(entry.tags)
+
+        for axis in clear_axes or []:
+            prefix = f"{axis.strip().lower()}:"
+            tags = {t for t in tags if not t.startswith(prefix)}
+
+        for r in remove or []:
+            rc = r.strip().lower()
+            if not rc:
+                continue
+            tags.discard(rc)
+            # If user passed bare value '-dramatic', also remove any 'axis:dramatic'
+            if ":" not in rc:
+                tags = {t for t in tags if not t.endswith(f":{rc}")}
+
+        for a in add or []:
+            ac = a.strip().lower()
+            if ac:
+                tags.add(ac)
+
+        new_weight = float(weight) if weight is not None else entry.weight
+        path_str = str(entry.path)
+        cur = self._conn.cursor()
+
+        cur.execute(
+            """
+            INSERT INTO item_annotations (content_hash, tags_json, weight, artist, source)
+            VALUES (?, ?, ?, ?, ?)
+            ON CONFLICT(content_hash) DO UPDATE SET
+                tags_json = excluded.tags_json,
+                weight = COALESCE(excluded.weight, item_annotations.weight)
+            """,
+            (
+                entry.content_hash,
+                json.dumps(sorted(tags)),
+                weight,
+                entry.artist or None,
+                entry.source if entry.source != "local" else None,
+            ),
+        )
+        cur.execute(
+            "UPDATE wallpapers SET tags_json = ?, weight = ? WHERE content_hash = ?",
+            (json.dumps(sorted(tags)), new_weight, entry.content_hash),
+        )
+        # Update FTS for all paths sharing this content_hash
+        for row in cur.execute(
+            "SELECT path, artist, source FROM wallpapers WHERE content_hash = ?",
+            (entry.content_hash,),
+        ).fetchall():
+            rp = Path(row["path"])
+            cur.execute("DELETE FROM wallpapers_fts WHERE path = ?", (row["path"],))
+            cur.execute(
+                "INSERT INTO wallpapers_fts (path, tags, filename, artist, source) VALUES (?, ?, ?, ?, ?)",
+                (
+                    row["path"],
+                    self._fts_tag_text(tags),
+                    rp.stem.replace("_", " ").replace("-", " "),
+                    row["artist"] or "",
+                    row["source"] or "local",
+                ),
+            )
+        self._conn.commit()
+        return self.get_entry(path_str)
+
+    def get_axes_summary(self) -> Dict[str, Dict[str, int]]:
+        """Group all indexed tags by axis (e.g. {'mood': {'cozy': 4}, 'general': {'rain': 2}})."""
+        axes: Dict[str, collections.Counter[str]] = collections.defaultdict(
+            collections.Counter
+        )
+        for entry in self.list_entries():
+            for tag in entry.tags:
+                if ":" in tag:
+                    axis, val = tag.split(":", 1)
+                    axes[axis][val] += 1
+                else:
+                    axes["unscoped"][tag] += 1
+        return {k: dict(v.most_common()) for k, v in sorted(axes.items())}
+
+    def export_annotations(self) -> Dict[str, Any]:
+        """Export all hash-keyed multi-dimensional tags & weights as portable JSON."""
+        items: Dict[str, Any] = {}
+        cur = self._conn.cursor()
+        # Map hashes to sample filenames for human readability in exported JSON
+        hash_names = {
+            r["content_hash"]: Path(r["path"]).name
+            for r in cur.execute("SELECT content_hash, path FROM wallpapers")
+        }
+        for row in cur.execute("SELECT * FROM item_annotations"):
+            h = str(row["content_hash"])
+            try:
+                tags = json.loads(row["tags_json"] or "[]")
+            except Exception:
+                tags = []
+            rec: Dict[str, Any] = {"tags": tags}
+            if row["weight"] is not None:
+                rec["weight"] = float(row["weight"])
+            if row["artist"]:
+                rec["artist"] = row["artist"]
+            if row["source"]:
+                rec["source"] = row["source"]
+            if h in hash_names:
+                rec["hint_filename"] = hash_names[h]
+            items[h] = rec
+        return {"version": 1, "items": items}
+
+    def import_annotations(self, payload: Dict[str, Any]) -> int:
+        """Import hash-keyed annotations and immediately apply to matching indexed files."""
+        items = payload.get("items", {})
+        if not isinstance(items, dict):
+            return 0
+        cur = self._conn.cursor()
+        count = 0
+        for content_hash, rec in items.items():
+            if not isinstance(rec, dict):
+                continue
+            tags = sorted({str(t).strip().lower() for t in rec.get("tags", []) if str(t).strip()})
+            weight = float(rec["weight"]) if rec.get("weight") is not None else None
+            artist = str(rec["artist"]) if rec.get("artist") else None
+            source = str(rec["source"]) if rec.get("source") else None
+            cur.execute(
+                """
+                INSERT INTO item_annotations (content_hash, tags_json, weight, artist, source)
+                VALUES (?, ?, ?, ?, ?)
+                ON CONFLICT(content_hash) DO UPDATE SET
+                    tags_json = excluded.tags_json,
+                    weight = COALESCE(excluded.weight, item_annotations.weight),
+                    artist = COALESCE(excluded.artist, item_annotations.artist),
+                    source = COALESCE(excluded.source, item_annotations.source)
+                """,
+                (str(content_hash), json.dumps(tags), weight, artist, source),
+            )
+            # Apply immediately to any already-indexed wallpaper with this content_hash
+            for row in cur.execute(
+                "SELECT path, tags_json, weight, artist, source FROM wallpapers WHERE content_hash = ?",
+                (str(content_hash),),
+            ).fetchall():
+                merged_tags = set(json.loads(row["tags_json"] or "[]")) | set(tags)
+                new_w = weight if weight is not None else float(row["weight"])
+                new_artist = artist or row["artist"] or ""
+                new_source = source or row["source"] or "local"
+                cur.execute(
+                    "UPDATE wallpapers SET tags_json = ?, weight = ?, artist = ?, source = ? WHERE path = ?",
+                    (json.dumps(sorted(merged_tags)), new_w, new_artist, new_source, row["path"]),
+                )
+                rp = Path(row["path"])
+                cur.execute("DELETE FROM wallpapers_fts WHERE path = ?", (row["path"],))
+                cur.execute(
+                    "INSERT INTO wallpapers_fts (path, tags, filename, artist, source) VALUES (?, ?, ?, ?, ?)",
+                    (
+                        row["path"],
+                        self._fts_tag_text(merged_tags),
+                        rp.stem.replace("_", " ").replace("-", " "),
+                        new_artist,
+                        new_source,
+                    ),
+                )
+            count += 1
+        self._conn.commit()
+        return count
+
     def search(self, query: str, limit: int = 25) -> List[CatalogEntry]:
-        """Full-text search across tags, filename, artist, and source via FTS5."""
+        """Full-text search across tags (including axis:value), filename, artist, and source."""
         q = query.strip()
         if not q:
             return self.list_entries()[:limit]
 
-        # Escape FTS5 special characters into clean prefix token query
-        tokens = [re.sub(r"[^a-zA-Z0-9_]", "", tok) for tok in q.split()]
-        tokens = [t for t in tokens if t]
+        # Support axis:value queries cleanly by mapping 'axis:val' -> 'axis_val' token
+        raw_tokens = q.split()
+        tokens: List[str] = []
+        for tok in raw_tokens:
+            if ":" in tok:
+                axis, val = tok.split(":", 1)
+                a_clean = re.sub(r"[^a-zA-Z0-9_]", "", axis)
+                v_clean = re.sub(r"[^a-zA-Z0-9_]", "", val)
+                if a_clean and v_clean:
+                    tokens.append(f"{a_clean}_{v_clean}")
+                elif a_clean:
+                    tokens.append(a_clean)
+            else:
+                clean = re.sub(r"[^a-zA-Z0-9_]", "", tok)
+                if clean:
+                    tokens.append(clean)
         if not tokens:
             return []
 

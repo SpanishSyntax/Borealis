@@ -36,8 +36,7 @@ def test_cli_status_offline(capsys, tmp_path: Path):
 
 
 def test_cli_pick_path_tags_and_plugins(capsys, tmp_path: Path):
-    img = tmp_path / "cosmic_void" / "test.png"
-    img.parent.mkdir(parents=True)
+    img = tmp_path / "test_cabin.png"
     Image.new("RGB", (64, 64), color=(10, 15, 35)).save(img, "PNG")
     cfg = tmp_path / "borealis.toml"
     cfg.write_text(
@@ -51,13 +50,24 @@ def test_cli_pick_path_tags_and_plugins(capsys, tmp_path: Path):
     out = capsys.readouterr().out.strip()
     assert out == str(img.resolve())
 
+    # Tag by filename (not full path!), add + remove + clear-axis + export/import
+    assert main(["-c", str(cfg), "tag", "test_cabin.png", "+mood:cozy", "+weather:rain", "+vibe:storm"]) == 0
+    assert main(["-c", str(cfg), "tag", "test_cabin.png", "-vibe:storm"]) == 0
+    capsys.readouterr()
+
+    assert main(["-c", str(cfg), "tags", "--axes"]) == 0
+    axes_out = capsys.readouterr().out
+    assert "mood" in axes_out and "weather" in axes_out
+
+    export_file = tmp_path / "tags.json"
+    assert main(["-c", str(cfg), "export", str(export_file)]) == 0
+    assert export_file.is_file()
+    assert main(["-c", str(cfg), "tag", "test_cabin.png", "--clear"]) == 0
+    assert main(["-c", str(cfg), "import", str(export_file)]) == 0
+
     ret2 = main(["-c", str(cfg), "plugins"])
     assert ret2 == 0
     assert "air_quality" in capsys.readouterr().out
-
-    ret3 = main(["-c", str(cfg), "tags"])
-    assert ret3 == 0
-    assert "cosmic_void" in capsys.readouterr().out
 
     ret4 = main(["-c", str(cfg), "--offline", "explain", "-n", "5"])
     assert ret4 == 0

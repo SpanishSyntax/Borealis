@@ -123,17 +123,20 @@ class WallpaperScorer:
         )
         visual_sim = max(0.0, 1.0 - visual_dist)
 
-        # 2. Signed tag affinity in [-1, 1]: positive boosts, negative vetoes suppress
+        # 2. Signed tag affinity in [-1, 1] with axis:value awareness
+        # Scoped intent tags ('weather:rain') match exact scoped tags; bare tags ('rain') match either 'rain' or '*:rain'.
         tag_sim = 0.0
-        if intent.tags:
+        if intent.tags and entry.tags:
+            bare_values = {t.split(":", 1)[1] for t in entry.tags if ":" in t}
             pos_sum = 0.0
             neg_sum = 0.0
             for t, w in intent.tags.items():
-                if t in entry.tags:
+                matched = (t in entry.tags) if ":" in t else (t in entry.tags or t in bare_values)
+                if matched:
                     if w >= 0:
                         pos_sum += w
                     else:
-                        neg_sum += w  # negative
+                        neg_sum += w
             max_pos = max((w for w in intent.tags.values() if w > 0), default=1.0)
             max_neg = max((abs(w) for w in intent.tags.values() if w < 0), default=1.0)
             pos_norm = min(1.0, pos_sum / max(1.0, max_pos))

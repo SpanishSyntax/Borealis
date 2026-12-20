@@ -98,7 +98,9 @@ Commands:
   target [name]          Inspect or change output target (auto, caelestia, awww, ...)
   search <query>         Full-text search across indexed wallpapers with OKLab metrics
   explain [-n TOP]       Show merged intent, bounds, and top-N candidate score breakdowns
-  tags                   List all indexed wallpaper tags and counts
+  tag [item] [+t|-t...]  View or edit multi-axis tags (--current, --prev, --clear, --clear-axis)
+  tags [--axes]          List indexed tags grouped by category/axis
+  export / import FILE   Backup or restore hash-keyed multi-dimensional tags JSON
   index                  Sync SQLite visual & FTS5 catalog (--force)
   mcp                    Run Model Context Protocol (MCP) stdio server
 
@@ -141,7 +143,9 @@ Options:
 {ui.blue("Catalog & Agent:")}
   search <query>      Full-text search with OKLab brightness, warmth, and palette
   explain [-n TOP]    Inspect merged intent, bounds, and top-N candidate score breakdown
-  tags                View all wallpaper tags & indexed counts
+  tag [item] [tags]   Add/remove multi-axis tags (+mood:cozy -storm --clear --clear-axis --prev)
+  tags [--axes]       View tags grouped by category/axis
+  export / import F   Export or import hash-keyed tags JSON (portable across moves/rebuilds)
   index [--force]     Sync SQLite visual & 5-frame video/GIF catalog
   mcp                 Run Model Context Protocol (MCP) stdio server
 
@@ -193,12 +197,38 @@ def main(argv: Optional[List[str]] = None) -> int:
         "pause",
         "resume",
         "unpin",
-        "tags",
         "mcp",
     ):
         sp = subparsers.add_parser(cmd_name)
         add_color_args(sp)
         add_agent_args(sp)
+
+    p_tags = subparsers.add_parser("tags")
+    p_tags.add_argument("--axes", action="store_true")
+    add_color_args(p_tags)
+    add_agent_args(p_tags)
+
+    p_tag = subparsers.add_parser("tag")
+    p_tag.add_argument("--current", action="store_true")
+    p_tag.add_argument("--prev", action="store_true")
+    p_tag.add_argument("-a", "--add", action="append", default=[])
+    p_tag.add_argument("-r", "--remove", action="append", default=[])
+    p_tag.add_argument("--clear-axis", action="append", default=[])
+    p_tag.add_argument("--clear", action="store_true")
+    p_tag.add_argument("--weight", type=float, default=None)
+    p_tag.add_argument("tokens", nargs="*")
+    add_color_args(p_tag)
+    add_agent_args(p_tag)
+
+    p_export = subparsers.add_parser("export")
+    p_export.add_argument("file", type=str)
+    add_color_args(p_export)
+    add_agent_args(p_export)
+
+    p_import = subparsers.add_parser("import")
+    p_import.add_argument("file", type=str)
+    add_color_args(p_import)
+    add_agent_args(p_import)
 
     p_apply = subparsers.add_parser("apply")
     p_apply.add_argument("--force", "-f", action="store_true")
@@ -276,6 +306,55 @@ def main(argv: Optional[List[str]] = None) -> int:
     p_index.add_argument("--force", "-f", action="store_true")
     add_color_args(p_index)
     add_agent_args(p_index)
+
+    # Allow `borealis tag <file> -mood:dark` shorthand without argparse treating `-mood:dark` as an unknown flag
+    known_tag_flags = {
+        "--current",
+        "--prev",
+        "-a",
+        "--add",
+        "-r",
+        "--remove",
+        "--clear-axis",
+        "--clear",
+        "--weight",
+        "--json",
+        "-A",
+        "--agent",
+        "--no-color",
+        "--color",
+        "-v",
+        "--verbose",
+        "--offline",
+        "-c",
+        "--config",
+        "-d",
+        "--dir",
+        "-t",
+        "--target",
+        "-p",
+        "--policy",
+    }
+    extra_remove_tags: List[str] = []
+    if "tag" in raw_args:
+        tag_idx = raw_args.index("tag")
+        cleaned = list(raw_args[: tag_idx + 1])
+        i = tag_idx + 1
+        while i < len(raw_args):
+            tok = raw_args[i]
+            if (
+                tok.startswith("-")
+                and len(tok) > 1
+                and not tok.startswith("--")
+                and tok not in known_tag_flags
+                and tok != "-a"
+                and tok != "-r"
+            ):
+                extra_remove_tags.append(tok[1:])
+            else:
+                cleaned.append(tok)
+            i += 1
+        raw_args = cleaned
 
     args = parser.parse_args(raw_args)
     if args.version:
@@ -658,27 +737,177 @@ def main(argv: Optional[List[str]] = None) -> int:
                 )
             return 0
 
+        if command == "tag":
+            # Determine target wallpaper item and tag tokens
+            tokens = list(args.tokens)
+            item_ref: Optional[str] = None
+            target_entry = None
+
+            if args.current:
+                if engine.current_path:
+                    target_entry = engine.catalog.get_entry(engine.current_path)
+            elif args.prev:
+                prev_p = engine.catalog.get_previous_path(engine.current_path)
+                if prev_p:
+                    target_entry = engine.catalog.get_entry(prev_p)
+            else:
+                # First token is the item reference if it does not start with '+'
+                if tokens and not tokens[0].startswith("+"):
+                    item_ref = tokens.pop(0)
+                    matches = engine.catalog.resolve_item(item_ref)
+                    if len(matches) == 1:
+                        target_entry = matches[0]
+                    elif len(matches) > 1:
+                        if sys.stdin.isatty() and not ui.is_json:
+                            opts = [(str(m.path), m.path.name) for m in matches[:15]]
+                            picked_p = ui.select(
+                                f"Multiple wallpapers matched '{item_ref}':", opts
+                            )
+                            target_entry = engine.catalog.get_entry(picked_p)
+                        else:
+                            ui.error(
+                                f"Ambiguous item '{item_ref}' ({len(matches)} matches). Pass a more specific filename or full path."
+                            )
+                            return 1
+                    else:
+                        ui.error(f"No indexed wallpaper matched '{item_ref}'.")
+                        return 1
+                elif engine.current_path:
+                    target_entry = engine.catalog.get_entry(engine.current_path)
+                elif sys.stdin.isatty() and not ui.is_json:
+                    hist = engine.catalog.recent_history(limit=10)
+                    if hist:
+                        opts = [(h["path"], Path(h["path"]).name) for h in hist]
+                        picked_p = ui.select("Select a recent wallpaper to tag:", opts)
+                        target_entry = engine.catalog.get_entry(picked_p)
+
+            if target_entry is None:
+                ui.error(
+                    "No wallpaper specified (and no active/previous wallpaper found). Example: borealis tag cabin.jpg +mood:cozy"
+                )
+                return 1
+
+            add_list = list(args.add)
+            rem_list = list(args.remove) + extra_remove_tags
+            for tok in tokens:
+                if tok.startswith("+"):
+                    add_list.append(tok[1:])
+                elif tok.startswith("-"):
+                    rem_list.append(tok[1:])
+                else:
+                    add_list.append(tok)
+
+            has_mutation = bool(
+                add_list or rem_list or args.clear_axis or args.clear or args.weight is not None
+            )
+            if has_mutation:
+                updated = engine.catalog.update_tags(
+                    target_entry.path,
+                    add=add_list,
+                    remove=rem_list,
+                    clear_axes=args.clear_axis,
+                    clear_all=args.clear,
+                    weight=args.weight,
+                )
+                assert updated is not None
+                target_entry = updated
+
+            grouped: dict[str, list[str]] = {}
+            for t in sorted(target_entry.tags):
+                if ":" in t:
+                    ax, val = t.split(":", 1)
+                    grouped.setdefault(ax, []).append(val)
+                else:
+                    grouped.setdefault("unscoped", []).append(t)
+
+            if ui.is_json or ui.is_agent:
+                print(
+                    json.dumps(
+                        {
+                            "status": "ok",
+                            "path": str(target_entry.path),
+                            "content_hash": target_entry.content_hash,
+                            "weight": target_entry.weight,
+                            "tags": sorted(target_entry.tags),
+                            "axes": grouped,
+                        },
+                        indent=2,
+                    )
+                )
+                return 0
+
+            lines = [
+                f"{ui.bold('File:')}    {ui.cyan(target_entry.path.name)}",
+                f"{ui.bold('Hash:')}    {ui.dim(target_entry.content_hash)} | Weight: {target_entry.weight}",
+                "",
+            ]
+            if grouped:
+                for ax, vals in sorted(grouped.items()):
+                    lines.append(f"{ui.magenta(ax):<16} {', '.join(vals)}")
+            else:
+                lines.append(ui.dim("(no tags — scored purely by OKLab visual signature)"))
+            ui.panel("WALLPAPER TAGS", lines)
+            return 0
+
+        if command == "export":
+            out_path = Path(args.file).expanduser()
+            payload = engine.catalog.export_annotations()
+            out_path.parent.mkdir(parents=True, exist_ok=True)
+            out_path.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+            if ui.is_json:
+                print(json.dumps({"status": "ok", "file": str(out_path), "items": len(payload["items"])}))
+            else:
+                ui.success(f"Exported {len(payload['items'])} hash-keyed tag records to {ui.cyan(str(out_path))}")
+            return 0
+
+        if command == "import":
+            in_path = Path(args.file).expanduser()
+            if not in_path.is_file():
+                ui.error(f"File not found: {in_path}")
+                return 1
+            payload = json.loads(in_path.read_text(encoding="utf-8"))
+            count = engine.catalog.import_annotations(payload)
+            if ui.is_json:
+                print(json.dumps({"status": "ok", "file": str(in_path), "imported": count}))
+            else:
+                ui.success(f"Imported {count} hash-keyed tag records from {ui.cyan(str(in_path))}")
+            return 0
+
         if command == "tags":
+            axes_map = engine.catalog.get_axes_summary()
             tags = engine.catalog.get_tag_counts()
             if ui.is_agent or ui.is_json or getattr(ui, "is_toon", False):
-                ui.data(
-                    data=[{"tag": t, "count": c} for t, c in tags.items()],
-                    title="Borealis Wallpaper Tags",
-                    headers=["tag", "count"],
-                    rows=[[t, c] for t, c in tags.items()],
-                )
+                if args.axes:
+                    print(json.dumps({"axes": axes_map}, indent=2))
+                else:
+                    ui.data(
+                        data=[{"tag": t, "count": c} for t, c in tags.items()],
+                        title="Borealis Wallpaper Tags",
+                        headers=["tag", "count"],
+                        rows=[[t, c] for t, c in tags.items()],
+                    )
                 return 0
             dirs_str = ", ".join(str(d) for d in config.wallpaper_dirs)
             lines = [
                 f"{ui.bold('Total Wallpapers:')}  {engine.indexed_count} indexed",
                 f"{ui.bold('Repositories:')}      {ui.dim(dirs_str)}",
                 "",
-                f"{ui.bold('TAG'):<28} {ui.bold('COUNT')}",
-                ui.dim("-" * 42),
             ]
-            for tag, count in tags.items():
-                lines.append(f"{ui.cyan(tag):<35} {ui.bold(str(count))} wallpapers")
-            ui.panel("BOREALIS WALLPAPER LIBRARY TAGS", lines)
+            if args.axes:
+                for ax, vals in axes_map.items():
+                    total_uses = sum(vals.values())
+                    preview = ", ".join(f"{v}({c})" for v, c in list(vals.items())[:6])
+                    lines.append(f"{ui.magenta(ax):<16} {total_uses:>3} uses — {ui.dim(preview)}")
+                ui.panel("BOREALIS TAG CATEGORIES (AXES)", lines)
+            else:
+                if not axes_map:
+                    lines.append(ui.dim("No tags yet. Use `borealis tag <file> +mood:cozy +weather:rain` to tag wallpapers."))
+                else:
+                    for ax, vals in axes_map.items():
+                        lines.append(ui.bold(f"[{ax}]"))
+                        for v, c in vals.items():
+                            lines.append(f"  {ui.cyan(v):<28} {c}")
+                ui.panel("BOREALIS WALLPAPER TAGS", lines)
             return 0
 
         print_help()

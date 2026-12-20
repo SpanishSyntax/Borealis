@@ -16,8 +16,10 @@
 | `borealis policy [mode]` | Inspect or pick policy (`adaptive`, `mirror`, `contrary`, `palette`) |
 | `borealis target [name]` | Inspect or pick target (`auto`, `caelestia`, `awww`, `swww`, `hyprpaper`, `command`, `none`) |
 | `borealis explain [-n TOP]` | Inspect merged target vector, clamp bounds, signed tags, and top-N score breakdowns |
+| `borealis tag [item] [+t\|-t]` | Add/remove multi-axis tags (`--current`, `--prev`, `--clear-axis`, `--clear`, `--weight`) |
+| `borealis tags [--axes]` | List indexed tags grouped by category/axis |
+| `borealis export / import F` | Backup or restore hash-keyed tags JSON (survives file moves & OS rebuilds) |
 | `borealis search <query>` | Full-text search across catalog with OKLab brightness, warmth, and palette |
-| `borealis tags` | List indexed tags & asset counts |
 | `borealis index [--force]` | Sync SQLite visual & 5-frame video/GIF catalog |
 | `borealis mcp` | Run Model Context Protocol (MCP) stdio server |
 
@@ -40,12 +42,12 @@ borealis explain -n 10
 borealis explain --policy contrary --json
 ```
 
-## Metadata & Sidecars
+## Metadata & Multi-Axis Tags
 
-Borealis reads metadata cleanly without filename hacks:
-1. **Per-file JSON sidecar** (`<file>.json` or `<stem>.borealis.json`): `{"tags": [...], "artist": "...", "source": "...", "weight": 1.2}`.
-2. **Directory manifest** (`wallpapers.toml` or `manifest.toml`).
-3. **Subfolder names** as lightweight tags.
+Borealis keeps folders and filenames completely separate from semantic tags:
+1. **Multi-dimensional DB annotations (`borealis tag`)**: Keyed by content hash (`axis:value`, e.g. `mood:cozy`, `weather:rain`, `time:night`) so tags and weights survive moving or renaming files across any nested folder layout. Export/restore anytime with `borealis export` / `borealis import`.
+2. **Per-file JSON sidecar** (`<file>.json` or `<stem>.borealis.json`): `{"tags": [...], "artist": "...", "source": "...", "weight": 1.2}` for external fetchers or curators.
+3. **Directory manifest** (`wallpapers.toml` or `manifest.toml`): Optional bulk metadata per directory.
 
 ## Scheduling Recipes
 

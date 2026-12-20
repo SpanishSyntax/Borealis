@@ -182,12 +182,14 @@ def test_group_arbitration_priority_clamp_and_signed_tag_veto(tmp_path: Path):
     assert intent.tags.get("calm", 0.0) > 0.0
     assert intent.tags.get("dramatic", 0.0) < 0.0
 
-    # Verify scorer actively penalizes a 'dramatic' tagged image vs identical 'calm' image
+    # Verify scorer actively penalizes a 'vibe:dramatic' tagged image vs visually equivalent 'mood:calm' image
     wp_dir = tmp_path / "veto"
-    calm_img = _make_png(wp_dir / "calm" / "a.png", (60, 70, 80))
-    dramatic_img = _make_png(wp_dir / "dramatic" / "b.png", (60, 70, 80))
+    calm_img = _make_png(wp_dir / "a.png", (60, 70, 80))
+    dramatic_img = _make_png(wp_dir / "b.png", (60, 70, 81))
     store = CatalogStore(db_path=":memory:")
     store.sync([wp_dir])
+    store.update_tags(calm_img, add=["mood:calm"])
+    store.update_tags(dramatic_img, add=["vibe:dramatic"])
     scorer = WallpaperScorer(temperature=0.0)
     ranked = scorer.rank(store.list_entries(), intent)
     assert ranked[0].entry.path == calm_img.resolve()

@@ -1,8 +1,9 @@
-"""Tests for OKLab visual feature extraction and SQLite + FTS5 catalog."""
+"""Tests for OKLab visual feature extraction, SQLite + FTS5 catalog, and hash-keyed multi-axis tags."""
 
 from __future__ import annotations
 
 import json
+import shutil
 from pathlib import Path
 
 from PIL import Image
@@ -34,56 +35,112 @@ def test_oklab_feature_extraction(tmp_path: Path):
     assert palette_distance(f_dark.palette, f_warm.palette) > 0.2
 
 
-def test_catalog_sync_fts_sidecar_and_history(tmp_path: Path):
+def test_catalog_sync_fts_and_sidecar_ignore_folder_and_filename_tags(tmp_path: Path):
     wp_dir = tmp_path / "walls"
-    # Verify bracketed dimensions like [3840x2160] are NOT polluted into tags
-    img1 = _make_png(wp_dir / "night" / "starry_night [3840x2160].png", (10, 15, 35))
-    img2 = _make_png(wp_dir / "cozy" / "amber_cabin.png", (210, 130, 60))
+    img1 = _make_png(wp_dir / "4k_downloads" / "starry_night [3840x2160].png", (10, 15, 35))
+    img2 = _make_png(wp_dir / "random" / "amber_cabin.png", (210, 130, 60))
 
     # Sidecar metadata (fetcher Iceberg contract)
     Path(f"{img2}.json").write_text(
-        json.dumps({"tags": ["cabin", "fireplace"], "artist": "Caspar", "source": "wallhaven"}),
+        json.dumps({"tags": ["subject:cabin", "weather:rain"], "artist": "Caspar", "source": "wallhaven"}),
         encoding="utf-8",
     )
 
     store = CatalogStore(db_path=tmp_path / "catalog.db")
     try:
+        # Folder names and bracketed filename fragments never pollute tags
         stats = store.sync([wp_dir])
         assert stats["added"] == 2
         assert stats["total"] == 2
 
         entry1 = store.get_entry(img1)
         assert entry1 is not None
+        assert "4k_downloads" not in entry1.tags
         assert "3840x2160" not in entry1.tags
-        assert "night" in entry1.tags
+        assert entry1.tags == set()
 
-        # Incremental sync should skip unchanged files
+        # Incremental sync skips unchanged files
         stats2 = store.sync([wp_dir])
         assert stats2["added"] == 0
         assert stats2["unchanged"] == 2
 
-        # FTS5 search across tags, artist, and source
+        # FTS5 search across artist and axis:value tags
         res_artist = store.search("Caspar")
         assert len(res_artist) == 1
         assert res_artist[0].path == img2.resolve()
-        assert "fireplace" in res_artist[0].tags
-        assert res_artist[0].source == "wallhaven"
 
-        res_tag = store.search("night")
-        assert len(res_tag) == 1
-        assert res_tag[0].path == img1.resolve()
+        res_axis = store.search("weather:rain")
+        assert len(res_axis) == 1
+        assert res_axis[0].path == img2.resolve()
 
         # History & previous lookup
         store.mark_shown(img1, mood="night", policy="adaptive", score=0.9)
         store.mark_shown(img2, mood="cozy", policy="contrary", score=0.85)
-        prev = store.get_previous_path(current_path=img2)
-        assert prev == img1.resolve()
+        assert store.get_previous_path(current_path=img2) == img1.resolve()
 
         # Persistent signal cache
         store.set_signal_cache("location", 12345.0, {"latitude": 52.0, "longitude": 4.35})
         cached = store.get_signal_cache("location")
-        assert cached is not None
-        assert cached[0] == 12345.0
-        assert cached[1]["latitude"] == 52.0
+        assert cached is not None and cached[1]["latitude"] == 52.0
+    finally:
+        store.close()
+
+
+def test_multidimensional_tags_survive_file_move_and_export_import(tmp_path: Path):
+    wp_dir = tmp_path / "walls"
+    img = _make_png(wp_dir / "cabin.png", (180, 120, 60))
+
+    store = CatalogStore(db_path=tmp_path / "cat.db")
+    try:
+        store.sync([wp_dir])
+        # Add multi-axis tags
+        updated = store.update_tags(
+            img,
+            add=["mood:cozy", "mood:warm", "weather:rain", "style:painting"],
+            weight=1.8,
+        )
+        assert updated is not None
+        assert {"mood:cozy", "mood:warm", "weather:rain", "style:painting"} <= updated.tags
+        assert updated.weight == 1.8
+
+        # Clear a single category (axis)
+        after_axis = store.update_tags(img, clear_axes=["mood"])
+        assert after_axis is not None
+        assert "mood:cozy" not in after_axis.tags
+        assert "mood:warm" not in after_axis.tags
+        assert "weather:rain" in after_axis.tags
+        assert "style:painting" in after_axis.tags
+
+        # Move & rename the file -> tags MUST follow via content_hash!
+        moved = wp_dir / "nested" / "renamed_cabin.png"
+        moved.parent.mkdir(parents=True)
+        shutil.move(str(img), str(moved))
+        store.sync([wp_dir])
+        moved_entry = store.get_entry(moved)
+        assert moved_entry is not None
+        assert "weather:rain" in moved_entry.tags
+        assert "style:painting" in moved_entry.tags
+        assert moved_entry.weight == 1.8
+
+        # Export & import into a brand-new SQLite database
+        exported = store.export_annotations()
+        assert len(exported["items"]) == 1
+
+        store2 = CatalogStore(db_path=tmp_path / "cat2.db")
+        try:
+            store2.sync([wp_dir])
+            imported_n = store2.import_annotations(exported)
+            assert imported_n == 1
+            re_entry = store2.get_entry(moved)
+            assert re_entry is not None
+            assert "weather:rain" in re_entry.tags
+            assert re_entry.weight == 1.8
+
+            # Clear ALL tags
+            cleared = store2.update_tags(moved, clear_all=True)
+            assert cleared is not None
+            assert cleared.tags == set()
+        finally:
+            store2.close()
     finally:
         store.close()

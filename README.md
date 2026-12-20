@@ -26,7 +26,7 @@ Signal Plugins (per-plugin SQLite TTL cache)
 ### Media Analysis & Metadata
 - **Images**: Fast DCT-subsampled OKLab analysis (`brightness`, `warmth`, `chroma`, `busyness`, 5-color palette).
 - **Videos (`.mp4`/`.webm`/`.mkv`/`.mov`) & Animated GIFs**: 5-frame film color-script sampling (`10%`, `30%`, `50%`, `70%`, `90%`) averaged in OKLab with a composite filmstrip palette. Videos are automatically skipped on targets that don't support video (`awww`, `swww`, `hyprpaper`) and on low battery.
-- **Metadata**: Clean per-file `<file>.json` sidecars (`{tags, artist, source, weight}`), optional `wallpapers.toml` / `manifest.toml`, and subfolder names — indexed in SQLite FTS5. No filename-tag hacks required.
+- **Metadata & Multi-Axis Tags**: Content-hash-keyed `axis:value` tags in SQLite (`borealis tag` / `tags --axes` / `export` / `import`) that survive file moves and renames, plus optional `<file>.json` sidecars and `wallpapers.toml` / `manifest.toml` — indexed in SQLite FTS5 with zero folder or filename hacks.
 
 ---
 
