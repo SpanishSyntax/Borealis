@@ -21,21 +21,21 @@ from borealis.ui import (
     ui,
 )
 
-POLICY_DESCRIPTIONS: List[Tuple[str, str]] = [
-    ("adaptive", "adaptive  — mirror nice weather, contrary on cold/haze/stress/fatigue"),
-    ("mirror", "mirror    — strictly match weather, AQI, stress, and light"),
-    ("contrary", "contrary  — offset gloomy/cold/stressful conditions with warm calm tones"),
-    ("palette", "palette   — lock selection to your configured hex color palette"),
+POLICY_DESCRIPTIONS: List[Tuple[str, str, str]] = [
+    ("adaptive", "adaptive", "Mirror pleasant weather, counter cold/stress"),
+    ("mirror", "mirror", "Strictly match ambient signals"),
+    ("contrary", "contrary", "Counter gloomy or stressful conditions"),
+    ("palette", "palette", "Lock to configured hex palette"),
 ]
 
-TARGET_DESCRIPTIONS: List[Tuple[str, str]] = [
-    ("auto", "auto      — Caelestia Shell when running, else awww fallback"),
-    ("caelestia", "caelestia — native Quickshell GPU shader + video + Material You"),
-    ("awww", "awww      — Wayland awww-daemon (images & animated GIFs)"),
-    ("swww", "swww      — Wayland swww-daemon"),
-    ("hyprpaper", "hyprpaper — Hyprland native hyprpaper (auto-unloads old frames)"),
-    ("command", "command   — custom safe argv template in [target]"),
-    ("none", "none      — state files only (~/.local/state/borealis/current.json)"),
+TARGET_DESCRIPTIONS: List[Tuple[str, str, str]] = [
+    ("auto", "auto", "caelestia if running, else awww"),
+    ("caelestia", "caelestia", "Quickshell GPU shader + video + Material You"),
+    ("awww", "awww", "awww-daemon (images & GIFs)"),
+    ("swww", "swww", "swww-daemon"),
+    ("hyprpaper", "hyprpaper", "Hyprland native"),
+    ("command", "command", "Custom argv template"),
+    ("none", "none", "State files only"),
 ]
 
 
@@ -642,16 +642,12 @@ def main(argv: Optional[List[str]] = None) -> int:
                     ui.error("Interactive 'plugins toggle' requires a TTY. Use 'plugins enable|disable <name>'.")
                     return 1
                 options = [
-                    (p["name"], f"{p['name']:<14} (ttl={p['ttl']}s) — {p['description']}")
+                    (p["name"], p["name"], f"{p['ttl']}s · {p['description']}")
                     for p in plist
                 ]
                 preselected = {p["name"] for p in plist if p["enabled"]}
                 selected = set(
-                    ui.multiselect(
-                        "Toggle Borealis Signal Plugins (Space to toggle, Enter to save):",
-                        options,
-                        preselected=preselected,
-                    )
+                    ui.multiselect("Plugins", options, preselected=preselected)
                 )
                 where = ""
                 for p in plist:
@@ -695,14 +691,10 @@ def main(argv: Optional[List[str]] = None) -> int:
             if not mode:
                 if sys.stdin.isatty() and not ui.is_json:
                     idx = next(
-                        (i for i, (k, _) in enumerate(POLICY_DESCRIPTIONS) if k == engine.config.policy_mode),
+                        (i for i, (k, _, _) in enumerate(POLICY_DESCRIPTIONS) if k == engine.config.policy_mode),
                         0,
                     )
-                    mode = ui.select(
-                        "Select Borealis Selection Policy:",
-                        POLICY_DESCRIPTIONS,
-                        default_index=idx,
-                    )
+                    mode = ui.select("Policy", POLICY_DESCRIPTIONS, default_index=idx)
                 else:
                     if ui.is_json:
                         print(json.dumps({"policy": engine.config.policy_mode}))
@@ -722,14 +714,10 @@ def main(argv: Optional[List[str]] = None) -> int:
             if not tname:
                 if sys.stdin.isatty() and not ui.is_json:
                     idx = next(
-                        (i for i, (k, _) in enumerate(TARGET_DESCRIPTIONS) if k == engine.config.target_name),
+                        (i for i, (k, _, _) in enumerate(TARGET_DESCRIPTIONS) if k == engine.config.target_name),
                         0,
                     )
-                    tname = ui.select(
-                        f"Select Output Target (auto resolves to '{engine.target.resolve_target()}'):",
-                        TARGET_DESCRIPTIONS,
-                        default_index=idx,
-                    )
+                    tname = ui.select("Target", TARGET_DESCRIPTIONS, default_index=idx)
                 else:
                     if ui.is_json:
                         print(

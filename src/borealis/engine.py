@@ -12,7 +12,13 @@ from typing import Any, Dict, Optional, Tuple
 from borealis.catalog.store import CatalogStore
 from borealis.config import Config, deep_merge_dict
 from borealis.plugins import SignalBus, build_plugins
-from borealis.policy import ScoredCandidate, TargetIntent, WallpaperScorer, build_target_intent
+from borealis.policy import (
+    DEFAULT_GROUPS,
+    ScoredCandidate,
+    TargetIntent,
+    WallpaperScorer,
+    build_target_intent,
+)
 from borealis.targets import TargetDispatcher
 from borealis.ui import ui
 
@@ -397,11 +403,46 @@ class BorealisEngine:
             else self.catalog.list_entries()
         )
         ranked = self.scorer.rank(entries, intent, exclude_path=self.current_path)
+        probs = self.scorer.sampling_probabilities(ranked)
+
+        raw_groups = self.config.groups if self.config.groups is not None else DEFAULT_GROUPS
+        enabled_plugins = {p.name for p in self.bus.plugins if p.enabled}
+        groups_info = []
+        for gname, gcfg in raw_groups.items():
+            if isinstance(gcfg, dict):
+                arb = str(gcfg.get("arbitration", "blend"))
+                wt = float(gcfg.get("weight", 1.0))
+                members = [str(m) for m in gcfg.get("members", [])]
+            else:
+                arb = str(gcfg.arbitration)
+                wt = float(gcfg.weight)
+                members = [str(m) for m in gcfg.members]
+            groups_info.append(
+                {
+                    "name": gname,
+                    "arbitration": arb,
+                    "weight": round(wt, 2),
+                    "members": members,
+                    "active_members": [m for m in members if m in enabled_plugins],
+                }
+            )
+
         return {
             "status": "ok",
             "policy": intent.policy,
             "formula": self.scorer.formula or "default",
+            "formula_display": self.scorer.formula_display(),
+            "weights": {
+                "visual": round(self.scorer.visual_weight, 3),
+                "tags": round(self.scorer.tag_weight, 3),
+                "palette": round(self.scorer.palette_weight, 3),
+            },
+            "sampling": {
+                "top_k": self.scorer.top_k,
+                "temperature": self.scorer.temperature,
+            },
             "axes": {k: round(v, 3) for k, v in self.scorer.axis_weights.items()},
+            "groups": groups_info,
             "intent": intent.to_dict(),
             "total_candidates": len(ranked),
             "top": [
@@ -411,6 +452,7 @@ class BorealisEngine:
                     "name": c.entry.path.name,
                     "media_type": c.entry.media_type,
                     "score": c.score,
+                    "probability": probs.get(c.entry.path.resolve(), 0.0),
                     "breakdown": c.breakdown,
                     "visual_vector": {
                         "brightness": c.entry.brightness,

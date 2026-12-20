@@ -226,6 +226,35 @@ class WallpaperScorer:
         scored.sort(key=lambda c: c.score, reverse=True)
         return scored
 
+    def formula_display(self) -> str:
+        """Human-readable formula string (custom expression or expanded default)."""
+        if self.formula:
+            return self.formula
+        w_sum = self.visual_weight + self.tag_weight + self.palette_weight
+        if w_sum <= 0:
+            w_sum = 1.0
+        wv = self.visual_weight / w_sum
+        wt = self.tag_weight / w_sum
+        wp = self.palette_weight / w_sum
+        return f"({wv:.2f}·vis + {wt:.2f}·tag + {wp:.2f}·pal + aspect) × w - rec"
+
+    def sampling_probabilities(
+        self, ranked: Sequence[ScoredCandidate]
+    ) -> Dict[Path, float]:
+        """Exact softmax pick probabilities for the top-k pool."""
+        if not ranked:
+            return {}
+        if self.temperature <= 0.0 or len(ranked) == 1:
+            return {ranked[0].entry.path.resolve(): 1.0}
+        pool = ranked[: self.top_k]
+        max_s = pool[0].score
+        raw = [math.exp((c.score - max_s) / self.temperature) for c in pool]
+        total = sum(raw) or 1.0
+        return {
+            c.entry.path.resolve(): round(w / total, 4)
+            for c, w in zip(pool, raw)
+        }
+
     def select(
         self,
         entries: Sequence[CatalogEntry],
