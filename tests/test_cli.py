@@ -86,8 +86,10 @@ def test_cli_agent_mode(capsys):
 def test_cli_list_plugin_alias_and_interactive_hub(tmp_path: Path, monkeypatch, capsys):
     wp_dir = tmp_path / "walls"
     wp_dir.mkdir()
-    img = wp_dir / "alpine_dawn.png"
-    Image.new("RGB", (40, 40), (140, 170, 210)).save(img)
+    img1 = wp_dir / "alpine_dawn.png"
+    img2 = wp_dir / "amber_dusk.png"
+    Image.new("RGB", (40, 40), (140, 170, 210)).save(img1)
+    Image.new("RGB", (40, 40), (200, 120, 60)).save(img2)
 
     cfg = tmp_path / "borealis.toml"
     cfg.write_text(
@@ -95,6 +97,7 @@ def test_cli_list_plugin_alias_and_interactive_hub(tmp_path: Path, monkeypatch, 
 [general]
 target = "none"
 policy = "adaptive"
+cooldown = 0
 catalog_path = "{tmp_path / 'cat.db'}"
 state_dir = "{tmp_path / 'state'}"
 wallpaper_dirs = ["{wp_dir}"]
@@ -102,41 +105,158 @@ wallpaper_dirs = ["{wp_dir}"]
         encoding="utf-8",
     )
 
-    # `borealis list --json`
+    # `borealis list` renders table ONCE (no duplicate table!)
+    ret = main(["-c", str(cfg), "--offline", "list"])
+    assert ret == 0
+    list_out = capsys.readouterr().out
+    assert list_out.count("BOREALIS CATALOG") == 1
+    assert "alpine_dawn.png" in list_out
+
+    # `borealis list --json` and `--toon`
     ret = main(["-c", str(cfg), "--offline", "list", "--json"])
     assert ret == 0
     data = json.loads(capsys.readouterr().out)
-    assert data["count"] == 1
-    assert data["items"][0]["name"] == "alpine_dawn.png"
+    assert data["count"] == 2
 
-    # Singular `borealis plugin list --json` alias
+    ret = main(["-c", str(cfg), "--offline", "list", "--toon"])
+    assert ret == 0
+    toon_out = capsys.readouterr().out
+    assert "alpine_dawn.png" in toon_out
+
+    # Singular `borealis plugin list --json` alias + human table
     ret = main(["-c", str(cfg), "--offline", "plugin", "list", "--json"])
     assert ret == 0
     pdata = json.loads(capsys.readouterr().out)
     assert any(p["name"] == "solar" for p in pdata["plugins"])
 
-    # Interactive hub flow: open catalog -> pick wallpaper -> add tag -> back -> exit
+    ret = main(["-c", str(cfg), "--offline", "plugins", "list"])
+    assert ret == 0
+    assert capsys.readouterr().out.count("BOREALIS SIGNAL PLUGINS") == 1
+
+    # `borealis explain` renders table ONCE
+    ret = main(["-c", str(cfg), "--offline", "explain", "-n", "2"])
+    assert ret == 0
+    exp_out = capsys.readouterr().out
+    assert exp_out.count("TOP SCORED CANDIDATES") == 1
+
+    # Test every playback & state CLI command
+    assert main(["-c", str(cfg), "--offline", "next"]) == 0
+    assert main(["-c", str(cfg), "--offline", "next"]) == 0
+    assert main(["-c", str(cfg), "--offline", "prev"]) == 0
+    assert main(["-c", str(cfg), "--offline", "set", str(img1)]) == 0
+    assert main(["-c", str(cfg), "--offline", "pause"]) == 0
+    assert main(["-c", str(cfg), "--offline", "resume"]) == 0
+    assert main(["-c", str(cfg), "--offline", "pin"]) == 0
+    assert main(["-c", str(cfg), "--offline", "unpin"]) == 0
+    assert main(["-c", str(cfg), "--offline", "index"]) == 0
+    assert main(["-c", str(cfg), "--offline", "status", "--toon"]) == 0
+    capsys.readouterr()
+
+    # Exhaustive interactive Control Center test: exercise EVERY SINGLE menu action!
+    from borealis.cli import _persist_setting
     from borealis.config import load_config
     from borealis.engine import BorealisEngine
     from borealis.interactive import run_interactive_hub
-    from borealis.cli import _persist_setting
+    from borealis.ui import ui
     import borealis.interactive as inter
 
-    select_seq = iter(["catalog", "add_tags", "back", "exit"])
-    search_seq = iter([str(img.resolve()), None])
-    prompt_seq = iter(["mood:serene time:dawn"])
+    ui.set_agent_mode(agent=False, json_output=False, toon_output=False)
+
+    backup_file = tmp_path / "hub-tags.json"
+
+    select_seq = iter(
+        [
+            # 1. Catalog -> edit item (apply, pin, add_tags, remove_tags, clear_axis, weight, clear_all, add_tags again for tags view, back)
+            "catalog",
+            "apply",
+            "pin",
+            "add_tags",
+            "remove_tags",
+            "clear_axis",
+            "time",
+            "weight",
+            "clear_all",
+            "add_tags",
+            "back",
+            # 2. Browse tags by axis -> drill into mood:serene -> cancel searchbox -> cancel tags
+            "tags",
+            # 3. Playback & scoring
+            "next",
+            "prev",
+            "apply",
+            "explain",
+            # 4. Configuration toggles
+            "plugins",
+            "policy",
+            "contrary",
+            "target",
+            "none",
+            # 5. State toggles (pause/resume, unpin/pin)
+            "pause_toggle",
+            "pause_toggle",
+            "pin_toggle",
+            "pin_toggle",
+            # 6. Status, export, import, index, exit
+            "status",
+            "backup",
+            "export",
+            "backup",
+            "import",
+            "index",
+            "exit",
+        ]
+    )
+    search_seq = iter(
+        [
+            str(img1.resolve()),  # pick img1 in catalog
+            None,  # exit catalog
+            "mood:serene",  # pick tag in tags view
+            None,  # exit filtered catalog
+            None,  # exit tags view
+        ]
+    )
+    prompt_seq = iter(
+        [
+            "mood:serene weather:rain time:dawn",  # first add_tags
+            "1.75",  # weight
+            "mood:serene",  # re-add after clear_all so tags view has data
+            str(backup_file),  # export path
+            str(backup_file),  # import path
+        ]
+    )
+    multiselect_seq = iter(
+        [
+            ["weather:rain"],  # remove_tags
+            ["solar", "system"],  # plugins toggle
+        ]
+    )
+    confirm_seq = iter(
+        [
+            True,  # clear_all confirm
+            False,  # index force_reanalyze confirm
+        ]
+    )
 
     monkeypatch.setattr(inter, "_safe_select", lambda *a, **kw: next(select_seq))
     monkeypatch.setattr(inter, "_safe_searchbox", lambda *a, **kw: next(search_seq))
     monkeypatch.setattr(inter, "_safe_prompt", lambda *a, **kw: next(prompt_seq))
+    monkeypatch.setattr(inter, "_safe_multiselect", lambda *a, **kw: next(multiselect_seq))
+    monkeypatch.setattr(inter, "_safe_confirm", lambda *a, **kw: next(confirm_seq))
 
     loaded = load_config(str(cfg))
     eng = BorealisEngine(loaded)
     try:
         assert run_interactive_hub(eng, loaded, _persist_setting, offline=True) == 0
-        entry = eng.catalog.get_entry(img)
+        hub_out = capsys.readouterr().out
+        # No redundant catalog table printed above searchbox; explain once, tags once per loop pass (2 passes)
+        assert "BOREALIS CATALOG" not in hub_out
+        assert hub_out.count("TOP SCORED CANDIDATES") == 1
+        assert hub_out.count("TAG CATEGORIES (AXES)") == 2
+        entry = eng.catalog.get_entry(img1)
         assert entry is not None
         assert "mood:serene" in entry.tags
-        assert "time:dawn" in entry.tags
+        assert entry.weight == 1.75
+        assert backup_file.is_file()
+        assert eng.config.policy_mode == "contrary"
     finally:
         eng.catalog.close()

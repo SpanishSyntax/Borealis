@@ -78,96 +78,82 @@ def _persist_setting(
     return ("sqlite", str(engine.catalog.db_path))
 
 
+def _is_structured() -> bool:
+    return bool(ui.is_json or ui.is_agent or getattr(ui, "is_toon", False))
+
+
+def _emit_structured(payload: Any) -> None:
+    if getattr(ui, "is_toon", False):
+        ui.toon(payload)
+    else:
+        print(json.dumps(payload, indent=2))
+
+
 def print_help() -> None:
-    if ui.is_agent:
-        print(
-            f"""Borealis v{__version__} - Atmospheric & Astronomical Dynamic Wallpaper Engine
-Usage: borealis [command] [options]
-
-Commands:
-  (no args)              Open interactive Prism Control Center (or status when non-TTY/--json)
-  status                 Display live telemetry & scoring dashboard
-  list / ls              Show indexed wallpapers table (supports -n LIMIT)
-  apply                  Smart rotation step (respects pause, pin, fullscreen, cooldown; --force)
-  pick                   Evaluate & pick without applying (--path, --json, -q QUERY)
-  next                   Immediately switch to next scored wallpaper (-q QUERY)
-  prev                   Revert to previous wallpaper in history
-  set [target]           Apply wallpaper by path, tag, mood, or search query (--pin)
-  pause / resume         Pause or resume automatic 'apply'
-  pin [target] / unpin   Lock current or specified wallpaper until unpinned
-  plugins [subcmd]       list | toggle | enable <p> | disable <p> | interval <p> <sec> (alias: plugin)
-  policy [mode]          Inspect or change policy (adaptive, mirror, contrary, palette)
-  target [name]          Inspect or change output target (auto, caelestia, awww, ...)
-  search <query>         Full-text search across indexed wallpapers with OKLab metrics
-  explain [-n TOP]       Show merged intent, bounds, and top-N candidate score breakdowns
-  tag [item] [+t|-t...]  View or edit multi-axis tags (--current, --prev, --clear, --clear-axis)
-  tags [--axes]          List indexed tags grouped by category/axis
-  export / import FILE   Backup or restore hash-keyed multi-dimensional tags JSON
-  index                  Sync SQLite visual & FTS5 catalog (--force)
-  mcp                    Run Model Context Protocol (MCP) stdio server
-
-Options:
-  -A, --agent            Compact machine/agent friendly output mode
-  --json                 Structured JSON output mode
-  -c, --config PATH      Path to borealis.toml configuration file
-  -d, --dir DIR          Wallpaper directory to index (repeatable)
-  -t, --target NAME      Override output target (auto, caelestia, awww, swww, hyprpaper, command, none)
-  -p, --policy MODE      Override policy (adaptive, mirror, contrary, palette)
-  --offline              Skip network signal plugins (use cached/local values)
-  -v, --verbose          Enable verbose debug logging
-  -h, --help             Show this help message and exit
-  -V, --version          Show version and exit
-"""
-        )
-        return
-
-    print(
-        f"""{ui.badge()} {ui.bold("Atmospheric & Astronomical Dynamic Wallpaper Engine")}
-
-{ui.blue("Usage:")}
-  borealis                           Open interactive Control Center (catalog, tags, plugins, policy)
-  borealis status [options]          Display live telemetry dashboard
-  borealis <command> [options]
-
-{ui.blue("Selection & Playback:")}
-  apply [--force]     Smart rotation step for timers/cron (respects pause, pin, fullscreen, cooldown)
-  pick [--path]       Evaluate & pick without applying (pipe with --path or --json)
-  next [-q QUERY]     Immediately switch to next scored wallpaper
-  prev                Revert to previous wallpaper in history
-  set [target]        Apply by image path, tag, mood, or search query (--pin)
-  pause / resume      Pause or resume automatic 'apply'
-  pin [target]        Pin current (or chosen) wallpaper; 'unpin' to release
-
-{ui.blue("Configuration (Prism UI):")}
-  plugins [toggle|enable|disable|interval]   Configure signal plugins & TTLs
-  policy [mode]                              Pick policy (adaptive / mirror / contrary / palette)
-  target [name]                              Pick output target (auto / caelestia / awww / ...)
-
-{ui.blue("Catalog & Agent:")}
-  list [-n LIMIT]     Display indexed wallpapers table (aliases: ls, catalog)
-  search <query>      Full-text search with OKLab brightness, warmth, and palette
-  explain [-n TOP]    Inspect merged intent, bounds, and top-N candidate score breakdown
-  tag [item] [tags]   Add/remove multi-axis tags (+mood:cozy -storm --clear --clear-axis --prev)
-  tags [--axes]       View tags grouped by category/axis
-  export / import F   Export or import hash-keyed tags JSON (portable across moves/rebuilds)
-  index [--force]     Sync SQLite visual & 5-frame video/GIF catalog
-  mcp                 Run Model Context Protocol (MCP) stdio server
-
-{ui.blue("Options:")}
-  -c, --config PATH          Path to borealis.toml
-  -d, --dir DIR              Wallpaper directory to index (repeatable)
-  -t, --target NAME          Target: auto, caelestia, awww, swww, hyprpaper, command, none
-  -p, --policy MODE          Policy: adaptive, mirror, contrary, palette
-  --offline                  Use cached/local plugins only (skip network)
-  -v, --verbose              Verbose debug logging
-  -h, --help                 Show this help message and exit
-  -V, --version              Show version and exit
-"""
+    ui.print_help(
+        tagline="Atmospheric & Astronomical Dynamic Wallpaper Engine",
+        usage=[
+            "borealis                         Open interactive Control Center (DB, tags, plugins, policy)",
+            "borealis status [options]        Display live telemetry & scoring dashboard",
+            "borealis <command> [options]",
+        ],
+        sections=[
+            (
+                "Selection & Playback",
+                [
+                    ("apply [--force]", "Smart rotation step for timers/cron (respects pause, pin, fullscreen, cooldown)"),
+                    ("pick [--path]", "Evaluate & pick without applying (pipe with --path, --json, or --toon)"),
+                    ("next [-q QUERY]", "Immediately switch to next scored wallpaper"),
+                    ("prev", "Revert to previous wallpaper in history"),
+                    ("set [item] [--pin]", "Apply by path, tag, mood, query, or interactive searchbox"),
+                    ("pause / resume", "Pause or resume automatic 'apply'"),
+                    ("pin [item] / unpin", "Lock current or specified wallpaper until unpinned"),
+                ],
+            ),
+            (
+                "Catalog & Multi-Axis Tags",
+                [
+                    ("list [-n LIMIT]", "Display indexed wallpapers table (aliases: ls, catalog)"),
+                    ("search <query>", "Full-text search across catalog with OKLab metrics"),
+                    ("explain [-n TOP]", "Inspect merged intent, clamp bounds, and top-N candidate scores"),
+                    ("tag [item] [+t|-t]", "Edit multi-axis tags (--current, --prev, --clear-axis, --clear, --weight)"),
+                    ("tags [--axes]", "View tags grouped by category/axis"),
+                    ("export / import F", "Export or restore portable content-hash tags JSON"),
+                    ("index [--force]", "Sync SQLite visual & 5-frame video/GIF catalog"),
+                ],
+            ),
+            (
+                "Configuration & Agent",
+                [
+                    ("plugins [subcmd]", "list | toggle | enable <p> | disable <p> | interval <p> <sec> (alias: plugin)"),
+                    ("policy [mode]", "Inspect or pick policy (adaptive, mirror, contrary, palette)"),
+                    ("target [name]", "Inspect or pick output target (auto, caelestia, awww, swww, hyprpaper, command, none)"),
+                    ("mcp", "Run Model Context Protocol (MCP) stdio server"),
+                ],
+            ),
+        ],
+        options=[
+            ("-c, --config PATH", "Path to borealis.toml configuration file"),
+            ("-d, --dir DIR", "Wallpaper directory to index (repeatable)"),
+            ("-t, --target NAME", "Override output target"),
+            ("-p, --policy MODE", "Override selection policy"),
+            ("--offline", "Skip network signal plugins (use cached/local values)"),
+            ("-A, --agent", "Compact machine/agent output mode"),
+            ("--json", "Structured JSON output mode"),
+            ("--toon", "Token-Oriented Object Notation (TOON) output mode"),
+            ("--color MODE", "Color mode: auto, always, never"),
+            ("--no-color", "Disable ANSI color output"),
+            ("-v, --verbose", "Enable verbose debug logging"),
+            ("-V, --version", "Show version and exit"),
+            ("-h, --help", "Show this help message and exit"),
+        ],
+        version=__version__,
     )
 
 
 def main(argv: Optional[List[str]] = None) -> int:
     raw_args = list(argv) if argv is not None else sys.argv[1:]
+    ui.set_agent_mode(agent=False, json_output=False, toon_output=False)
     handle_agent_args(raw_args)
     handle_color_args(raw_args)
 
@@ -422,26 +408,23 @@ def main(argv: Optional[List[str]] = None) -> int:
             entries = sorted(
                 engine.catalog.list_entries(), key=lambda e: e.path.name.lower()
             )
-            if ui.is_json or ui.is_agent:
-                print(
-                    json.dumps(
-                        {
-                            "count": len(entries),
-                            "items": [
-                                {
-                                    "path": str(e.path),
-                                    "name": e.path.name,
-                                    "media_type": e.media_type,
-                                    "brightness": e.brightness,
-                                    "warmth": e.warmth,
-                                    "weight": e.weight,
-                                    "tags": sorted(e.tags),
-                                }
-                                for e in entries[: args.limit]
-                            ],
-                        },
-                        indent=2,
-                    )
+            if _is_structured():
+                _emit_structured(
+                    {
+                        "count": len(entries),
+                        "items": [
+                            {
+                                "path": str(e.path),
+                                "name": e.path.name,
+                                "media_type": e.media_type,
+                                "brightness": e.brightness,
+                                "warmth": e.warmth,
+                                "weight": e.weight,
+                                "tags": sorted(e.tags),
+                            }
+                            for e in entries[: args.limit]
+                        ],
+                    }
                 )
                 return 0
             if not entries:
@@ -449,14 +432,12 @@ def main(argv: Optional[List[str]] = None) -> int:
                     f"Catalog is empty. Put images/videos in {', '.join(str(d) for d in config.wallpaper_dirs)}."
                 )
                 return 0
-            from borealis.interactive import render_catalog_table
+            from borealis.interactive import display_catalog_table
 
-            print(
-                render_catalog_table(
-                    entries,
-                    current_path=engine.current_path,
-                    limit=args.limit,
-                )
+            display_catalog_table(
+                entries,
+                current_path=engine.current_path,
+                limit=args.limit,
             )
             return 0
 
@@ -467,8 +448,8 @@ def main(argv: Optional[List[str]] = None) -> int:
                 policy_override=args.policy,
                 query=args.query,
             )
-            if ui.is_json:
-                print(json.dumps(res, indent=2))
+            if _is_structured():
+                _emit_structured(res)
             elif res.get("status") == "skipped":
                 ui.info(f"Skipped: {res.get('reason')}")
             elif res.get("applied") and res.get("wallpaper"):
@@ -491,8 +472,8 @@ def main(argv: Optional[List[str]] = None) -> int:
                     print(res["wallpaper"])
                     return 0
                 return 1
-            if ui.is_json:
-                print(json.dumps(res, indent=2))
+            if _is_structured():
+                _emit_structured(res)
             elif res.get("wallpaper"):
                 ui.success(
                     f"Picked {ui.bold(Path(res['wallpaper']).name)} | Mood: {ui.cyan(str(res.get('mood')))} | Score: {res.get('score')}"
@@ -509,8 +490,8 @@ def main(argv: Optional[List[str]] = None) -> int:
                 policy_override=args.policy,
                 query=args.query,
             )
-            if ui.is_json:
-                print(json.dumps(res, indent=2))
+            if _is_structured():
+                _emit_structured(res)
             elif res.get("applied") and res.get("wallpaper"):
                 ui.success(
                     f"Switched to {ui.bold(Path(res['wallpaper']).name)} (Mood: {ui.cyan(str(res.get('mood')))})"
@@ -522,8 +503,10 @@ def main(argv: Optional[List[str]] = None) -> int:
 
         if command == "prev":
             prev = engine.step_previous()
-            if ui.is_json:
-                print(json.dumps({"status": "ok" if prev else "error", "wallpaper": str(prev) if prev else None}))
+            if _is_structured():
+                _emit_structured(
+                    {"status": "ok" if prev else "error", "wallpaper": str(prev) if prev else None}
+                )
             elif prev:
                 ui.success(f"Reverted to {ui.bold(prev.name)}")
             else:
@@ -532,24 +515,24 @@ def main(argv: Optional[List[str]] = None) -> int:
 
         if command == "pause":
             res = engine.pause()
-            if ui.is_json:
-                print(json.dumps(res, indent=2))
+            if _is_structured():
+                _emit_structured(res)
             else:
                 ui.success("Paused automatic wallpaper rotation.")
             return 0
 
         if command == "resume":
             res = engine.resume()
-            if ui.is_json:
-                print(json.dumps(res, indent=2))
+            if _is_structured():
+                _emit_structured(res)
             else:
                 ui.success("Resumed automatic wallpaper rotation.")
             return 0
 
         if command == "pin":
             res = engine.pin(target=args.item)
-            if ui.is_json:
-                print(json.dumps(res, indent=2))
+            if _is_structured():
+                _emit_structured(res)
             elif res.get("status") == "ok":
                 ui.success(f"Pinned wallpaper: {ui.bold(str(res.get('pinned')))}")
             else:
@@ -558,8 +541,8 @@ def main(argv: Optional[List[str]] = None) -> int:
 
         if command == "unpin":
             res = engine.unpin()
-            if ui.is_json:
-                print(json.dumps(res, indent=2))
+            if _is_structured():
+                _emit_structured(res)
             else:
                 ui.success("Unpinned wallpaper.")
             return 0
@@ -567,22 +550,43 @@ def main(argv: Optional[List[str]] = None) -> int:
         if command == "set":
             tag = args.item
             if not tag:
-                if sys.stdin.isatty():
-                    tags = engine.catalog.get_tag_counts()
-                    if tags:
-                        options = [
-                            (t, f"{t:<20} ({c} wallpapers)") for t, c in tags.items()
-                        ]
-                        tag = ui.select("Select wallpaper tag or mood:", options)
-                    else:
-                        ui.error("No wallpaper tags indexed.")
+                if sys.stdin.isatty() and not _is_structured():
+                    entries = sorted(
+                        engine.catalog.list_entries(), key=lambda e: e.path.name.lower()
+                    )
+                    if not entries:
+                        ui.error("No wallpapers indexed.")
                         return 1
+                    opts = [
+                        (
+                            str(e.path),
+                            e.path.name,
+                            f"L={e.brightness:.2f} W={e.warmth:+.2f} | {', '.join(sorted(e.tags)[:4]) or '—'}",
+                        )
+                        for e in entries
+                    ]
+                    picked = (
+                        ui.searchbox(
+                            title="Select wallpaper to apply:",
+                            options=opts,
+                            prompt="set ❯ ",
+                            placeholder="Type filename or tag...",
+                        )
+                        if hasattr(ui, "searchbox")
+                        else ui.select("Select wallpaper to apply:", opts)
+                    )
+                    if not picked:
+                        return 0
+                    tag = picked
                 else:
                     ui.error("Missing target argument for 'borealis set'.")
                     return 1
             path = engine.set_wallpaper(tag, pin=args.pin)
             if path:
-                ui.success(f"Applied {ui.bold(path.name)} for '{ui.cyan(tag)}'")
+                if _is_structured():
+                    _emit_structured({"status": "ok", "wallpaper": str(path), "pinned": args.pin})
+                else:
+                    ui.success(f"Applied {ui.bold(path.name)} for '{ui.cyan(tag)}'")
                 return 0
             ui.error(f"No wallpapers found matching '{tag}'.")
             return 1
@@ -592,17 +596,35 @@ def main(argv: Optional[List[str]] = None) -> int:
             valid_names = {p["name"] for p in plist}
 
             if args.action == "list":
-                if ui.is_json or ui.is_agent:
-                    print(json.dumps({"plugins": plist}, indent=2))
+                if _is_structured():
+                    _emit_structured({"plugins": plist})
                     return 0
-                lines = []
-                for p in plist:
-                    state = ui.green("ON ") if p["enabled"] else ui.dim("OFF")
-                    net = "net" if p["network"] else "loc"
-                    lines.append(
-                        f"[{state}] {ui.cyan(p['name']):<14} ttl={p['ttl']:>5}s ({net}) — {ui.dim(p['description'])}"
+                if hasattr(ui, "table"):
+                    rows = [
+                        [
+                            p["name"],
+                            "ON" if p["enabled"] else "OFF",
+                            "net" if p["network"] else "local",
+                            f"{p['ttl']}s",
+                            p["description"],
+                        ]
+                        for p in plist
+                    ]
+                    ui.table(
+                        headers=["Plugin", "State", "Scope", "TTL", "Description"],
+                        rows=rows,
+                        alignments=["left", "center", "center", "right", "left"],
+                        title="BOREALIS SIGNAL PLUGINS",
                     )
-                ui.panel("BOREALIS SIGNAL PLUGINS", lines)
+                else:
+                    lines = []
+                    for p in plist:
+                        state = ui.green("ON ") if p["enabled"] else ui.dim("OFF")
+                        net = "net" if p["network"] else "loc"
+                        lines.append(
+                            f"[{state}] {ui.cyan(p['name']):<14} ttl={p['ttl']:>5}s ({net}) — {ui.dim(p['description'])}"
+                        )
+                    ui.panel("BOREALIS SIGNAL PLUGINS", lines)
                 return 0
 
             if args.action == "toggle":
@@ -724,37 +746,37 @@ def main(argv: Optional[List[str]] = None) -> int:
         if command == "search":
             q = " ".join(args.query)
             matches = engine.catalog.search(q, limit=args.limit)
-            if ui.is_json or ui.is_agent:
-                print(
-                    json.dumps(
-                        {
-                            "query": q,
-                            "count": len(matches),
-                            "results": [
-                                {
-                                    "path": str(m.path),
-                                    "media_type": m.media_type,
-                                    "tags": sorted(m.tags),
-                                    "brightness": m.brightness,
-                                    "warmth": m.warmth,
-                                    "chroma": m.chroma,
-                                    "palette": m.palette,
-                                }
-                                for m in matches
-                            ],
-                        },
-                        indent=2,
-                    )
+            if _is_structured():
+                _emit_structured(
+                    {
+                        "query": q,
+                        "count": len(matches),
+                        "results": [
+                            {
+                                "path": str(m.path),
+                                "media_type": m.media_type,
+                                "tags": sorted(m.tags),
+                                "brightness": m.brightness,
+                                "warmth": m.warmth,
+                                "chroma": m.chroma,
+                                "palette": m.palette,
+                            }
+                            for m in matches
+                        ],
+                    }
                 )
                 return 0
             if not matches:
                 ui.warn(f"No wallpapers matched '{q}'.")
                 return 0
-            lines = [
-                f"{ui.bold(m.path.name):<42} [{m.media_type[:3]}] L={m.brightness:.2f} W={m.warmth:+.2f} {ui.dim(' '.join(m.palette[:3]))}"
-                for m in matches
-            ]
-            ui.panel(f"SEARCH RESULTS: '{q}' ({len(matches)})", lines)
+            from borealis.interactive import display_catalog_table
+
+            display_catalog_table(
+                matches,
+                title=f"SEARCH RESULTS: '{q}'",
+                current_path=engine.current_path,
+                limit=args.limit,
+            )
             return 0
 
         if command == "explain":
@@ -764,48 +786,18 @@ def main(argv: Optional[List[str]] = None) -> int:
                 policy_override=args.policy,
                 query=args.query,
             )
-            if ui.is_json or ui.is_agent:
-                print(json.dumps(data, indent=2))
+            if _is_structured():
+                _emit_structured(data)
                 return 0
-            intent = data["intent"]
-            bounds_str = (
-                ", ".join(f"{k}={v}" for k, v in intent.get("bounds", {}).items())
-                or "none"
-            )
-            tags_str = (
-                ", ".join(f"{k}:{v:+.1f}" for k, v in intent.get("tags", {}).items())
-                or "none"
-            )
-            lines = [
-                f"{ui.bold('Policy / Mood:')}  {ui.magenta(str(intent['mood']))} via {ui.cyan(str(data['policy']))} ({ui.dim(str(intent['reason']))})",
-                f"{ui.bold('Target Vector:')}  L={intent['brightness']} W={intent['warmth']:+} C={intent['chroma']} B={intent['busyness']}",
-                f"{ui.bold('Clamp Bounds:')}   {ui.dim(bounds_str)}",
-                f"{ui.bold('Signed Tags:')}    {ui.dim(tags_str)}",
-                f"{ui.bold('Contributors:')}   {ui.dim(', '.join(intent.get('contributors', [])))}",
-                f"{ui.bold('Formula:')}        {ui.dim(str(data['formula']))}",
-                "",
-                f"{ui.bold('#   SCORE  VIS   TAG   PAL   REC   NAME')}",
-                ui.dim("-" * 72),
-            ]
-            for item in data["top"]:
-                bd = item["breakdown"]
-                nm = item["name"][:36]
-                score_str = f"{item['score']:.3f}"
-                lines.append(
-                    f"{item['rank']:<3} {ui.green(score_str)}  "
-                    f"{bd['visual']:.2f}  {bd['tags']:+.2f}  {bd['palette']:.2f}  "
-                    f"-{bd['recency_penalty']:.2f}  {nm}"
-                )
-            ui.panel(
-                f"BOREALIS SCORING EXPLAIN ({data['total_candidates']} candidates)",
-                lines,
-            )
+            from borealis.interactive import display_explain
+
+            display_explain(data)
             return 0
 
         if command == "index":
             stats = engine.sync_catalog(force_reanalyze=args.force)
-            if ui.is_json:
-                print(json.dumps(stats, indent=2))
+            if _is_structured():
+                _emit_structured(stats)
             else:
                 ui.success(
                     f"Catalog synced: {stats['total']} total ({stats['added']} added, {stats['updated']} updated, {stats['unchanged']} unchanged, {stats['removed']} removed)"

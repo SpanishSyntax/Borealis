@@ -452,7 +452,10 @@ class BorealisEngine:
 
     def print_status_dashboard(self, offline: bool = False) -> None:
         data = self.get_status_payload(offline=offline)
-        if ui.is_json:
+        if getattr(ui, "is_toon", False):
+            ui.toon(data)
+            return
+        if ui.is_json or ui.is_agent:
             print(json.dumps(data, indent=2))
             return
 
