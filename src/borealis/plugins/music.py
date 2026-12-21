@@ -17,6 +17,15 @@ from borealis.plugins.base import SignalPlugin
 
 _USER_AGENT = "Borealis-Wallpaper-Engine/0.2.0"
 _MAX_ART_BYTES = 4 * 1024 * 1024
+DEFAULT_IGNORE_PLAYERS: List[str] = [
+    "firefox",
+    "chromium",
+    "chrome",
+    "brave",
+    "vivaldi",
+    "zen",
+    "librewolf",
+]
 
 
 def _art_cache_dir() -> Path:
@@ -35,6 +44,7 @@ class MusicPlugin(SignalPlugin):
     capabilities = [
         "status",
         "is_playing",
+        "player",
         "artist",
         "title",
         "album",
@@ -102,47 +112,58 @@ class MusicPlugin(SignalPlugin):
             return self._palette_from_remote_art(art_url)
         return []
 
+    def _ignored_players(self) -> List[str]:
+        raw = self.options.get("ignore_players", DEFAULT_IGNORE_PLAYERS)
+        if isinstance(raw, list):
+            return [str(p).strip().lower() for p in raw if str(p).strip()]
+        if isinstance(raw, str):
+            return [p.strip().lower() for p in raw.split(",") if p.strip()]
+        return []
+
     def fetch(self, context: Dict[str, Any]) -> Dict[str, Any]:
+        empty = {
+            "status": "stopped",
+            "is_playing": False,
+            "player": "",
+            "artist": "",
+            "title": "",
+            "album": "",
+            "genre": "",
+            "art_url": "",
+            "palette": [],
+        }
         if not shutil.which("playerctl"):
-            return {
-                "status": "unavailable",
-                "is_playing": False,
-                "artist": "",
-                "title": "",
-                "album": "",
-                "genre": "",
-                "art_url": "",
-                "palette": [],
-            }
+            return {**empty, "status": "unavailable"}
 
         try:
-            fmt = "{{status}}\t{{artist}}\t{{title}}\t{{album}}\t{{xesam:genre}}\t{{mpris:artUrl}}"
+            fmt = "{{status}}\t{{playerName}}\t{{artist}}\t{{title}}\t{{album}}\t{{xesam:genre}}\t{{mpris:artUrl}}"
+            cmd = ["playerctl"]
+            ignored = self._ignored_players()
+            if ignored:
+                cmd.append(f"--ignore-player={','.join(ignored)}")
+            cmd.extend(["metadata", "--format", fmt])
             res = subprocess.run(
-                ["playerctl", "metadata", "--format", fmt],
+                cmd,
                 capture_output=True,
                 text=True,
                 timeout=1.5,
             )
             if res.returncode != 0 or not res.stdout.strip():
-                return {
-                    "status": "stopped",
-                    "is_playing": False,
-                    "artist": "",
-                    "title": "",
-                    "album": "",
-                    "genre": "",
-                    "art_url": "",
-                    "palette": [],
-                }
+                return empty
 
-            parts = (res.stdout.strip().split("\t") + [""] * 6)[:6]
-            status, artist, title, album, genre, art_url = [p.strip() for p in parts]
+            parts = (res.stdout.strip().split("\t") + [""] * 7)[:7]
+            status, player, artist, title, album, genre, art_url = [p.strip() for p in parts]
+            player_low = player.lower()
+            if any(ig in player_low for ig in ignored):
+                return empty
+
             is_playing = status.lower() == "playing"
             palette = self._palette_from_art(art_url) if is_playing else []
 
             return {
                 "status": status.lower(),
                 "is_playing": is_playing,
+                "player": player_low,
                 "artist": artist,
                 "title": title,
                 "album": album,
@@ -151,13 +172,4 @@ class MusicPlugin(SignalPlugin):
                 "palette": palette,
             }
         except Exception:
-            return {
-                "status": "stopped",
-                "is_playing": False,
-                "artist": "",
-                "title": "",
-                "album": "",
-                "genre": "",
-                "art_url": "",
-                "palette": [],
-            }
+            return empty

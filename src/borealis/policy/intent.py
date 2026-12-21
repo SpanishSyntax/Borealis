@@ -270,13 +270,19 @@ class IntentMerger:
             )
 
         # Default: "blend" (weighted average across group members)
+        mood_winner = next((c for c in ordered if c.mood), None)
+        grp_reason = (
+            mood_winner.reason
+            if (mood_winner and mood_winner.reason)
+            else next((c.reason for c in ordered if c.reason), None)
+        )
         return (
             IntentContribution(
                 source=f"group:{group.name}",
                 priority=ordered[0].priority,
                 weight=group.weight,
-                mood=next((c.mood for c in ordered if c.mood), None),
-                reason=next((c.reason for c in ordered if c.reason), None),
+                mood=mood_winner.mood if mood_winner else None,
+                reason=grp_reason,
                 brightness=cls._weighted_axis(ordered, "brightness", None),
                 warmth=cls._weighted_axis(ordered, "warmth", None),
                 chroma=cls._weighted_axis(ordered, "chroma", None),
@@ -350,8 +356,13 @@ class IntentMerger:
                 stage2.append(arb_contrib)
 
         ordered = sorted(stage2, key=lambda c: c.priority, reverse=True)
-        mood = next((c.mood for c in ordered if c.mood), "daylight")
-        reason = next((c.reason for c in ordered if c.reason), f"policy:{policy_name}")
+        mood_winner = next((c for c in ordered if c.mood), None)
+        mood = mood_winner.mood if mood_winner and mood_winner.mood else "daylight"
+        reason = (
+            mood_winner.reason
+            if (mood_winner and mood_winner.reason)
+            else next((c.reason for c in ordered if c.reason), f"policy:{policy_name}")
+        )
 
         brightness = cls._weighted_axis(ordered, "brightness", 0.5)
         warmth = cls._weighted_axis(ordered, "warmth", 0.0)

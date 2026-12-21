@@ -328,3 +328,27 @@ def test_calendar_and_solar_zenith_and_plugin_affects():
         assert cls.affects, f"{cls.__name__} missing affects metadata"
 
 
+def test_music_plugin_ignores_browsers_by_default(monkeypatch):
+    import types
+
+    from borealis.plugins import MusicPlugin
+
+    seen_cmds = []
+
+    def _fake_run(cmd, capture_output=True, text=True, timeout=1.5):
+        seen_cmds.append(cmd)
+        return types.SimpleNamespace(
+            returncode=0,
+            stdout="Playing\tfirefox\tCorb\tF-35\t\t\t\n",
+        )
+
+    monkeypatch.setattr("shutil.which", lambda name: "/usr/bin/playerctl")
+    monkeypatch.setattr("subprocess.run", _fake_run)
+
+    plugin = MusicPlugin()
+    data = plugin.fetch({})
+    assert any("--ignore-player=" in arg and "firefox" in arg for arg in seen_cmds[0])
+    assert data["is_playing"] is False  # filtered even if playerctl returned firefox
+
+
+

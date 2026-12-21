@@ -273,11 +273,11 @@ def display_explain(data: Dict[str, Any]) -> None:
 
     b_lim = ""
     if "max_brightness" in bounds:
-        b_lim = f" · limit ≤ {bounds['max_brightness']}"
+        b_lim = f" · ≤ {bounds['max_brightness']}"
     elif "min_brightness" in bounds:
-        b_lim = f" · limit ≥ {bounds['min_brightness']}"
-    d_lim = f" · limit ≤ {bounds['max_busyness']}" if "max_busyness" in bounds else ""
-    c_lim = f" · limit ≤ {bounds['max_chroma']}" if "max_chroma" in bounds else ""
+        b_lim = f" · ≥ {bounds['min_brightness']}"
+    d_lim = f" · ≤ {bounds['max_busyness']}" if "max_busyness" in bounds else ""
+    c_lim = f" · ≤ {bounds['max_chroma']}" if "max_chroma" in bounds else ""
 
     b_pct = round(axes.get("brightness", 0.34) * 100)
     w_pct = round(axes.get("warmth", 0.25) * 100)
@@ -290,15 +290,15 @@ def display_explain(data: Dict[str, Any]) -> None:
         f"{ui.bold('Mood:')}        {ui.magenta(str(intent['mood']))}  {ui.dim(policy_label)}",
         f"{ui.bold('Why:')}         {ui.dim(str(intent['reason']))}",
         "",
-        f"{ui.bold('Brightness:')}  {b_val:>5.2f}  {_describe_brightness(b_val):<22} {ui.dim(f'({b_pct}% of visual{b_lim})')}",
-        f"{ui.bold('Warmth:')}      {w_val:>+5.2f}  {_describe_warmth(w_val):<22} {ui.dim(f'({w_pct}% of visual)')}",
-        f"{ui.bold('Color:')}       {c_val:>5.2f}  {_describe_chroma(c_val):<22} {ui.dim(f'({c_pct}% of visual{c_lim})')}",
-        f"{ui.bold('Detail:')}      {d_val:>5.2f}  {_describe_busyness(d_val):<22} {ui.dim(f'({d_pct}% of visual{d_lim})')}",
+        f"{ui.bold('Brightness:')}  {b_val:>5.2f}  {_describe_brightness(b_val):<21} {ui.dim(f'({b_pct}%{b_lim})')}",
+        f"{ui.bold('Warmth:')}      {w_val:>+5.2f}  {_describe_warmth(w_val):<21} {ui.dim(f'({w_pct}%)')}",
+        f"{ui.bold('Color:')}       {c_val:>5.2f}  {_describe_chroma(c_val):<21} {ui.dim(f'({c_pct}%{c_lim})')}",
+        f"{ui.bold('Detail:')}      {d_val:>5.2f}  {_describe_busyness(d_val):<21} {ui.dim(f'({d_pct}%{d_lim})')}",
     ]
     if k_val is not None:
         kv = float(k_val)
         lines.append(
-            f"{ui.bold('Contrast:')}    {kv:>5.2f}  {_describe_contrast(kv):<22} {ui.dim(f'({k_pct}% of visual)')}"
+            f"{ui.bold('Contrast:')}    {kv:>5.2f}  {_describe_contrast(kv):<21} {ui.dim(f'({k_pct}%)')}"
         )
 
     lines.append("")
@@ -339,25 +339,35 @@ def display_explain(data: Dict[str, Any]) -> None:
 
     signal_log = intent.get("signal_log", [])
     if signal_log:
-        s_rows = [
-            [
-                str(s.get("source", "")),
-                str(s.get("group", "")),
-                str(s.get("reason", "")),
-                str(s.get("effects", "—")),
-            ]
-            for s in signal_log
-        ]
+        group_short = {
+            "environment": "env",
+            "appearance": "theme",
+            "context": "ctx",
+            "wellbeing": "health",
+            "policy": "policy",
+            "taste": "taste",
+        }
+        s_rows = []
+        for s in signal_log:
+            src = str(s.get("source", ""))
+            grp = str(s.get("group", ""))
+            gtag = group_short.get(grp, grp)
+            sig_label = src if src.startswith(f"{grp}:") or src == grp else f"{src} ({gtag})"
+            why = str(s.get("reason", ""))
+            if len(why) > 40:
+                why = why[:37] + "..."
+            eff = str(s.get("effects", "—"))
+            s_rows.append([sig_label, why, eff])
         if hasattr(ui, "table"):
             ui.table(
-                headers=["Signal", "Group", "Why It Fired", "Contribution"],
+                headers=["Signal", "Why It Fired", "Contribution"],
                 rows=s_rows,
-                alignments=["left", "center", "left", "left"],
+                alignments=["left", "left", "left"],
                 title="ACTIVE SIGNALS (WHAT VOTED RIGHT NOW)",
             )
         else:
             for r in s_rows:
-                print(f"{r[0]:<22} {r[1]:<12} {r[2]:<36} {r[3]}")
+                print(f"{r[0]:<26} {r[1]:<40} {r[2]}")
 
     groups = data.get("groups", [])
     if groups:

@@ -140,6 +140,7 @@ interval = 10
 enabled = true
 interval = 10
 cache_remote_art = true
+ignore_players = ["firefox", "chromium", "chrome", "brave", "vivaldi", "zen", "librewolf"]
 
 [plugins.taste]
 enabled = true

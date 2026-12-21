@@ -397,3 +397,21 @@ def test_orthogonal_weather_signals_stack_and_policy_owns_cozy():
     assert adaptive.mood == "cozy"
 
 
+def test_reason_always_matches_mood_winner_not_music():
+    ctx = {
+        "solar": {"elevation_deg": -24.0, "zenith_deg": 114.0, "is_day": False},
+        "music": {
+            "is_playing": True,
+            "artist": "Corb",
+            "title": "F-35 Video",
+            "palette": ["#2fa7da"],
+            "genre": "",
+        },
+    }
+    intent = build_target_intent(ctx, mode="adaptive")
+    assert intent.mood == "night"
+    assert "Sun night" in intent.reason
+    assert "Now playing" not in intent.reason
+
+
+
