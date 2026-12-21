@@ -18,6 +18,7 @@ class SignalPlugin(ABC):
 
     name: str = "base"
     description: str = ""
+    affects: List[str] = []
     default_ttl: int = 900
     capabilities: List[str] = []
     network: bool = False
@@ -74,6 +75,7 @@ class SignalPlugin(ABC):
         return {
             "name": self.name,
             "description": self.description,
+            "affects": list(self.affects),
             "enabled": self.enabled,
             "ttl": self.ttl,
             "network": self.network,

@@ -310,3 +310,21 @@ def test_music_plugin_caches_remote_https_art_palette(tmp_path: Path, monkeypatc
     assert pal1 == pal2
     assert calls["n"] == 1  # second call hit JSON cache
 
+
+def test_calendar_and_solar_zenith_and_plugin_affects():
+    from borealis.plugins import BUILTIN_PLUGINS, CalendarPlugin
+
+    north = CalendarPlugin().fetch({"location": {"latitude": 52.0}})
+    south = CalendarPlugin().fetch({"location": {"latitude": -33.8}})
+    assert north["season"] != south["season"]
+    assert isinstance(north["is_weekend"], bool)
+
+    sol = SolarPlugin().fetch({"location": {"latitude": 52.0, "longitude": 4.35}})
+    assert abs((sol["elevation_deg"] + sol["zenith_deg"]) - 90.0) < 0.05
+    assert 0.0 <= sol["azimuth_deg"] <= 360.0
+
+    # Every built-in plugin exposes human-readable affects metadata
+    for cls in BUILTIN_PLUGINS:
+        assert cls.affects, f"{cls.__name__} missing affects metadata"
+
+

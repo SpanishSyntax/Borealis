@@ -614,16 +614,16 @@ def main(argv: Optional[List[str]] = None) -> int:
                         [
                             p["name"],
                             "ON" if p["enabled"] else "OFF",
-                            "net" if p["network"] else "local",
                             f"{p['ttl']}s",
+                            ", ".join(p.get("affects", [])) or "—",
                             p["description"],
                         ]
                         for p in plist
                     ]
                     ui.table(
-                        headers=["Plugin", "State", "Scope", "TTL", "Description"],
+                        headers=["Plugin", "State", "Refresh", "Controls", "What It Reads"],
                         rows=rows,
-                        alignments=["left", "center", "center", "right", "left"],
+                        alignments=["left", "center", "right", "left", "left"],
                         title="BOREALIS SIGNAL PLUGINS",
                     )
                 else:

@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING, Any, Dict, List, Optional, Set, Type
 
 from borealis.plugins.audio import AudioContextPlugin
 from borealis.plugins.base import SignalBus, SignalPlugin
+from borealis.plugins.calendar import CalendarPlugin
 from borealis.plugins.desktop import DesktopContextPlugin
 from borealis.plugins.environmental import (
     AirQualityPlugin,
@@ -27,7 +28,7 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger("borealis.plugins")
 
-# Execution order matters: location -> weather/air_quality/space -> solar/lunar -> system -> theme -> desktop/audio/music -> taste
+# Execution order matters: location -> weather/air_quality/space -> solar/lunar/calendar -> system -> theme -> desktop/audio/music -> taste
 BUILTIN_PLUGINS: List[Type[SignalPlugin]] = [
     LocationPlugin,
     WeatherPlugin,
@@ -35,6 +36,7 @@ BUILTIN_PLUGINS: List[Type[SignalPlugin]] = [
     SpaceWeatherPlugin,
     SolarPlugin,
     LunarPlugin,
+    CalendarPlugin,
     SystemPlugin,
     ThemePlugin,
     DesktopContextPlugin,
@@ -146,6 +148,7 @@ __all__ = [
     "WeatherPlugin",
     "AirQualityPlugin",
     "SpaceWeatherPlugin",
+    "CalendarPlugin",
     "SystemPlugin",
     "ThemePlugin",
     "DesktopContextPlugin",

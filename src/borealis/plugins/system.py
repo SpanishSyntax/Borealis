@@ -15,7 +15,8 @@ class SystemPlugin(SignalPlugin):
     """Monitors host clock, hemisphere-aware season, stress (CPU/RAM/temp), uptime, battery, and fatigue."""
 
     name = "system"
-    description = "Local time, season, CPU/RAM/thermal stress, uptime, battery, and screentime fatigue"
+    description = "CPU/RAM/thermal load, battery level, and screen-time eye-fatigue limits"
+    affects = ["Wellbeing Caps (Brightness/Detail)", "Calm Tags", "Video Toggle"]
     default_ttl = 15
     capabilities = [
         "hour",

@@ -1,4 +1,4 @@
-"""Pure continuous signal-to-OKLab selection policies with groups, signed vetoes, and bounds."""
+"""Pure continuous signal-to-OKLab selection policies with orthogonal weather, groups, vetoes, and bounds."""
 
 from __future__ import annotations
 
@@ -60,7 +60,7 @@ def build_target_intent(
     groups: Optional[Dict[str, GroupConfig]] = None,
     plugin_configs: Optional[Dict[str, Any]] = None,
 ) -> TargetIntent:
-    """Synthesize a continuous OKLab TargetIntent directly from active signal plugins."""
+    """Synthesize a continuous TargetIntent from raw sensor telemetry and policy interpretations."""
     policy_cfg = policy_cfg or {}
     mode_clean = (mode or "adaptive").strip().lower()
     contributions: List[IntentContribution] = []
@@ -70,6 +70,7 @@ def build_target_intent(
     weather = context.get("weather", {})
     aqi = context.get("air_quality", {})
     space = context.get("space", {})
+    calendar = context.get("calendar", {})
     system = context.get("system", {})
     theme = context.get("theme", {})
     desktop = context.get("desktop", {})
@@ -77,15 +78,18 @@ def build_target_intent(
     music = context.get("music", {})
     taste = context.get("taste", {})
 
-    # 1. Solar cycle -> continuous sunrise/morning/midday/afternoon/sunset/night progression
+    # 1. Solar astronomy -> baseline luminance, warmth, contrast, and eye-safety night cap
     elev = float(solar.get("elevation_deg", 15.0) or 0.0)
+    zenith = float(solar.get("zenith_deg", 90.0 - elev) or (90.0 - elev))
     clouds = float(weather.get("clouds", 0.0) or 0.0)
     cloud_frac = _clamp(clouds / 100.0, 0.0, 1.0)
     cloud_dim = 0.22 * (cloud_frac ** 2)
     night_max_bright: Optional[float] = None
 
     has_tod = "time_of_day" in solar or "day_progress" in solar or "is_morning" in solar
-    is_morning = bool(solar.get("is_morning", float(solar.get("solar_noon_offset_min", 0.0) or 0.0) < 0.0))
+    is_morning = bool(
+        solar.get("is_morning", float(solar.get("solar_noon_offset_min", 0.0) or 0.0) < 0.0)
+    )
     day_progress = float(solar.get("day_progress", 0.5) or 0.5)
 
     if elev < -12.0:
@@ -180,12 +184,12 @@ def build_target_intent(
 
     contributions.append(
         IntentContribution(
-            source="plugin:solar",
+            source="solar",
             plugin="solar",
             priority=60,
             weight=_plugin_weight(plugin_configs, "solar", 1.0),
             mood=solar_mood,
-            reason=f"Solar {solar_mood} ({elev:.1f}°)",
+            reason=f"Sun {solar_mood.replace('_', ' ')} (elev {elev:.1f}°, zenith {zenith:.1f}°)",
             brightness=solar_bright,
             warmth=solar_warmth,
             chroma=solar_chroma,
@@ -196,177 +200,241 @@ def build_target_intent(
         )
     )
 
-    # 2. Terrestrial weather -> thermal, precipitation intensity, wind, and atmospheric modulation
+    # 2. Orthogonal meteorological signals (thermal, precipitation, visibility/fog, wind)
+    #    + distinct Policy counter-mood (kept separate from raw weather telemetry!)
     if weather:
         temp = float(weather.get("temperature", 15.0) or 15.0)
         apparent = float(weather.get("apparent_temperature", temp) or temp)
         feels_temp = 0.6 * apparent + 0.4 * temp
         humidity = float(weather.get("humidity", 50.0) or 50.0)
+        visibility_m = float(weather.get("visibility_m", 15000.0) or 15000.0)
+        fog_int = float(weather.get("fog_intensity", 0.0) or 0.0)
+        if fog_int <= 0.0 and (weather.get("is_foggy") or humidity > 85.0):
+            fog_int = 0.8 if weather.get("is_foggy") else _clamp((humidity - 82.0) / 18.0, 0.0, 0.7)
+
         precip_mm = float(weather.get("precipitation_mm", 0.0) or 0.0)
+        rain_mm = float(weather.get("rain_mm", 0.0) or 0.0)
+        snowfall_cm = float(weather.get("snowfall_cm", 0.0) or 0.0)
+        rain_int = float(
+            weather.get("rain_intensity", _clamp((rain_mm or precip_mm) / 8.0, 0.0, 1.0)) or 0.0
+        )
+        snow_int = float(
+            weather.get("snow_intensity", _clamp(snowfall_cm / 3.0, 0.0, 1.0)) or 0.0
+        )
         precip_int = float(
-            weather.get("precip_intensity", _clamp(precip_mm / 8.0, 0.0, 1.0)) or 0.0
+            weather.get("precip_intensity", max(rain_int, snow_int, _clamp(precip_mm / 8.0, 0.0, 1.0)))
+            or 0.0
         )
+
         wind_speed = float(weather.get("wind_speed", 0.0) or 0.0)
+        wind_gusts = float(weather.get("wind_gusts", wind_speed) or wind_speed)
+        wind_compass = str(weather.get("wind_compass", "") or "")
         wind_int = float(
-            weather.get("wind_intensity", _clamp((wind_speed - 10.0) / 40.0, 0.0, 1.0)) or 0.0
+            weather.get(
+                "wind_intensity",
+                _clamp((max(wind_speed, wind_gusts * 0.75) - 10.0) / 40.0, 0.0, 1.0),
+            )
+            or 0.0
         )
+
         is_rain = bool(weather.get("is_raining", False))
         is_snow = bool(weather.get("is_snowing", False))
-        is_fog = bool(weather.get("is_foggy", False))
+        is_fog = bool(weather.get("is_foggy", False)) or fog_int >= 0.35
         is_storm = bool(weather.get("is_stormy", False))
-        is_windy = bool(weather.get("is_windy", wind_speed >= 25.0))
+        is_windy = bool(weather.get("is_windy", wind_speed >= 25.0 or wind_gusts >= 40.0))
         is_cold = feels_temp < 8.0
         is_hot = feels_temp > 24.0
         is_gloomy = is_rain or is_snow or is_fog or is_storm or clouds >= 80.0
 
-        temp_warmth = _clamp((feels_temp - 15.0) / 15.0, -1.0, 1.0) * 0.55
-
-        if mode_clean == "contrary" or (
+        w_base = _plugin_weight(plugin_configs, "weather", 0.75)
+        counter_cozy = (mode_clean == "contrary" and (is_gloomy or is_cold)) or (
             mode_clean == "adaptive" and is_cold and is_gloomy
-        ):
-            if is_gloomy or is_cold:
-                cozy_boost = 0.10 * precip_int + 0.06 * wind_int
-                contributions.append(
-                    IntentContribution(
-                        source="plugin:weather",
-                        plugin="weather",
-                        priority=70 if elev >= -6.0 else 50,
-                        weight=_plugin_weight(plugin_configs, "weather", 0.85),
-                        mood="cozy",
-                        reason=f"Counter-mood ({mode_clean}): warm comfort against {weather.get('description', 'cold/gloomy')}",
-                        warmth=_clamp(0.65 + cozy_boost, -1.0, 1.0),
-                        chroma=0.45,
-                        busyness=0.32,
-                        contrast=0.44,
-                        tags={
-                            "cozy": 1.0,
-                            "warm": 0.9,
-                            "hearth": 0.7,
-                            "interior": 0.5,
-                            "pastoral": 0.4,
-                            "cold": -0.6,
-                            "storm": -0.5,
-                            "macabre": -0.9,
-                            "violent": -0.8,
-                        },
-                    )
-                )
-            elif is_hot and clouds < 35.0:
-                contributions.append(
-                    IntentContribution(
-                        source="plugin:weather",
-                        plugin="weather",
-                        priority=65,
-                        weight=_plugin_weight(plugin_configs, "weather", 0.75),
-                        mood="crisp",
-                        reason=f"Counter-mood ({mode_clean}): cool clarity against heat ({temp:.1f}°C)",
-                        warmth=-0.45,
-                        chroma=0.35,
-                        busyness=0.30,
-                        contrast=0.40,
-                        tags={
-                            "cool": 0.9,
-                            "clear": 0.8,
-                            "snow": 0.6,
-                            "mountain": 0.6,
-                            "warm": -0.5,
-                            "macabre": -0.6,
-                        },
-                    )
-                )
-        else:
-            w_tags: Dict[str, float] = {}
-            w_mood: Optional[str] = None
-            w_chroma: Optional[float] = None
-            w_busy: Optional[float] = None
-            w_bright: Optional[float] = None
-            w_contrast: Optional[float] = None
-            w_warmth = temp_warmth
+        )
+        counter_crisp = mode_clean == "contrary" and is_hot and clouds < 35.0
 
-            if is_storm:
-                w_mood = "storm"
-                w_bright = _clamp(0.28 - 0.08 * precip_int, 0.16, 0.35)
-                w_chroma = 0.40
-                w_busy = _clamp(0.68 + 0.14 * max(wind_int, precip_int), 0.55, 0.90)
-                w_contrast = 0.68
-                w_warmth = -0.25
-                w_tags = {"storm": 1.0, "rain": 0.7, "dramatic": 0.7, "wind": 0.5}
-            elif is_snow:
-                w_mood = "snow"
-                w_bright = _clamp(0.62 - 0.10 * cloud_frac, 0.45, 0.75)
-                w_chroma = 0.22
-                w_busy = 0.32
-                w_contrast = 0.36
-                w_warmth = -0.50
-                w_tags = {"snow": 1.0, "winter": 0.9, "cold": 0.7, "calm": 0.4}
-            elif is_rain:
-                w_mood = "rain"
-                w_bright = _clamp(0.38 - 0.12 * precip_int, 0.22, 0.45)
-                w_chroma = _clamp(0.32 - 0.10 * precip_int, 0.18, 0.35)
-                w_busy = _clamp(0.40 + 0.16 * max(precip_int, wind_int), 0.35, 0.65)
-                w_contrast = _clamp(0.42 + 0.12 * precip_int, 0.35, 0.60)
-                w_warmth = -0.20 - 0.10 * precip_int
-                w_tags = {"rain": 1.0, "mist": 0.6, "wet": 0.5, "overcast": 0.5}
-                if precip_int >= 0.45:
-                    w_tags["dramatic"] = 0.4
-            elif is_fog or humidity > 82.0:
-                w_mood = "fog"
-                w_chroma = 0.20
-                w_busy = 0.28
-                w_contrast = 0.24
-                w_warmth = -0.10
-                w_tags = {"fog": 1.0, "mist": 0.9, "calm": 0.4}
-            elif is_windy:
-                w_mood = "windy"
-                w_busy = _clamp(0.50 + 0.20 * wind_int, 0.48, 0.75)
-                w_contrast = 0.52
-                w_tags = {"wind": 0.9, "sea": 0.5, "dramatic": 0.4, "landscape": 0.5}
-            elif is_cold:
-                w_mood = "winter"
-                w_warmth = -0.45
-                w_tags = {"winter": 0.8, "cold": 0.7}
-            elif is_hot and clouds < 35.0:
-                w_mood = "sunny"
-                w_warmth = 0.45
-                w_chroma = 0.58
-                w_contrast = 0.48
-                w_tags = {"sunny": 0.9, "warm": 0.8, "summer": 0.6}
-
-            # Subtle wind modulation even on non-windy-primary weather
-            if not is_windy and wind_int >= 0.25:
-                w_busy = _clamp((w_busy if w_busy is not None else 0.45) + 0.10 * wind_int, 0.0, 1.0)
-                w_tags.setdefault("wind", round(0.4 * wind_int, 2))
-
-            extra_bits = []
-            if precip_mm > 0.1:
-                extra_bits.append(f"{precip_mm:.1f}mm")
-            if wind_speed >= 20.0:
-                extra_bits.append(f"{wind_speed:.0f}km/h")
-            extra_str = f", {' '.join(extra_bits)}" if extra_bits else ""
-
+        if counter_cozy:
+            # Attributed to policy (not the weather sensor!) so telemetry stays honest
+            cozy_boost = 0.10 * precip_int + 0.06 * wind_int
             contributions.append(
                 IntentContribution(
-                    source="plugin:weather",
-                    plugin="weather",
-                    priority=68 if (w_mood and elev >= -6.0) else 45,
-                    weight=_plugin_weight(plugin_configs, "weather", 0.75),
-                    mood=w_mood,
-                    reason=f"Weather {w_mood or 'ambient'} ({temp:.1f}°C, {weather.get('description', '')}{extra_str})",
-                    brightness=w_bright,
-                    warmth=w_warmth,
-                    chroma=w_chroma,
-                    busyness=w_busy,
-                    contrast=w_contrast,
-                    tags=w_tags,
+                    source="policy:cozy_counter",
+                    plugin="",
+                    priority=70 if elev >= -6.0 else 50,
+                    weight=0.85,
+                    mood="cozy",
+                    reason=f"Policy ({mode_clean}): warm comfort against {temp:.1f}°C {weather.get('description', 'cold/gloomy').lower()}",
+                    warmth=_clamp(0.65 + cozy_boost, -1.0, 1.0),
+                    chroma=0.45,
+                    busyness=0.32,
+                    contrast=0.44,
+                    tags={
+                        "cozy": 1.0,
+                        "warm": 0.9,
+                        "hearth": 0.7,
+                        "interior": 0.5,
+                        "pastoral": 0.4,
+                        "cold": -0.6,
+                        "storm": -0.5,
+                        "macabre": -0.9,
+                        "violent": -0.8,
+                    },
                 )
             )
+        elif counter_crisp:
+            contributions.append(
+                IntentContribution(
+                    source="policy:crisp_counter",
+                    plugin="",
+                    priority=65,
+                    weight=0.75,
+                    mood="crisp",
+                    reason=f"Policy ({mode_clean}): cool clarity against heat ({temp:.1f}°C)",
+                    warmth=-0.45,
+                    chroma=0.35,
+                    busyness=0.30,
+                    contrast=0.40,
+                    tags={
+                        "cool": 0.9,
+                        "clear": 0.8,
+                        "snow": 0.6,
+                        "mountain": 0.6,
+                        "warm": -0.5,
+                        "macabre": -0.6,
+                    },
+                )
+            )
+        else:
+            # 2a. Thermal signal (temperature + windchill)
+            temp_warmth = _clamp((feels_temp - 15.0) / 15.0, -1.0, 1.0) * 0.55
+            t_tags: Dict[str, float] = {}
+            t_mood: Optional[str] = None
+            t_chroma: Optional[float] = None
+            if is_cold:
+                t_mood = "winter"
+                t_tags = {"winter": 0.75, "cold": 0.70}
+            elif is_hot and clouds < 35.0:
+                t_mood = "sunny"
+                t_chroma = 0.58
+                t_tags = {"sunny": 0.90, "warm": 0.80, "summer": 0.60}
+            contributions.append(
+                IntentContribution(
+                    source="weather:thermal",
+                    plugin="weather",
+                    priority=64 if (t_mood and elev >= -6.0) else 45,
+                    weight=w_base * 0.65,
+                    mood=t_mood,
+                    reason=f"Temperature {temp:.1f}°C (feels {apparent:.1f}°C, clouds {int(clouds)}%)",
+                    warmth=temp_warmth,
+                    chroma=t_chroma,
+                    tags=t_tags,
+                )
+            )
+
+            # 2b. Precipitation signal (storm / snowfall / rain)
+            if is_storm:
+                contributions.append(
+                    IntentContribution(
+                        source="weather:storm",
+                        plugin="weather",
+                        priority=70 if elev >= -6.0 else 52,
+                        weight=w_base * 0.90,
+                        mood="storm",
+                        reason=f"Storm ({weather.get('description', 'Storm')}, {precip_mm:.1f}mm, {wind_speed:.0f}km/h)",
+                        brightness=_clamp(0.28 - 0.08 * precip_int, 0.16, 0.35),
+                        warmth=-0.25,
+                        chroma=0.40,
+                        busyness=_clamp(0.68 + 0.14 * max(wind_int, precip_int), 0.55, 0.90),
+                        contrast=0.68,
+                        tags={"storm": 1.0, "rain": 0.7, "dramatic": 0.7, "wind": 0.5},
+                    )
+                )
+            elif is_snow:
+                snow_lbl = f"{snowfall_cm:.1f}cm" if snowfall_cm > 0 else weather.get("description", "Snow")
+                contributions.append(
+                    IntentContribution(
+                        source="weather:snow",
+                        plugin="weather",
+                        priority=69 if elev >= -6.0 else 50,
+                        weight=w_base * 0.85,
+                        mood="snow",
+                        reason=f"Snowfall ({snow_lbl})",
+                        brightness=_clamp(0.62 - 0.10 * cloud_frac, 0.45, 0.75),
+                        warmth=-0.50,
+                        chroma=0.22,
+                        busyness=0.32,
+                        contrast=0.36,
+                        tags={"snow": 1.0, "winter": 0.9, "cold": 0.7, "calm": 0.4},
+                    )
+                )
+            elif is_rain:
+                rain_lbl = f"{(rain_mm or precip_mm):.1f}mm" if (rain_mm or precip_mm) > 0 else weather.get("description", "Rain")
+                r_tags = {"rain": 1.0, "mist": 0.55, "wet": 0.50, "overcast": 0.50}
+                if rain_int >= 0.45:
+                    r_tags["dramatic"] = 0.4
+                contributions.append(
+                    IntentContribution(
+                        source="weather:rain",
+                        plugin="weather",
+                        priority=68 if elev >= -6.0 else 50,
+                        weight=w_base * 0.85,
+                        mood="rain",
+                        reason=f"Rainfall ({rain_lbl})",
+                        brightness=_clamp(0.38 - 0.12 * rain_int, 0.22, 0.45),
+                        warmth=-0.20 - 0.10 * rain_int,
+                        chroma=_clamp(0.32 - 0.10 * rain_int, 0.18, 0.35),
+                        busyness=_clamp(0.40 + 0.16 * max(rain_int, wind_int), 0.35, 0.65),
+                        contrast=_clamp(0.42 + 0.12 * rain_int, 0.35, 0.60),
+                        tags=r_tags,
+                    )
+                )
+
+            # 2c. Visibility / fog signal (stacks independently with temp, rain, snow!)
+            if is_fog:
+                vis_str = f"{visibility_m / 1000.0:.1f}km" if visibility_m >= 1000 else f"{int(visibility_m)}m"
+                contributions.append(
+                    IntentContribution(
+                        source="weather:fog",
+                        plugin="weather",
+                        priority=66 if (not is_rain and not is_snow and not is_storm and elev >= -6.0) else 48,
+                        weight=w_base * (0.45 + 0.35 * fog_int),
+                        mood="fog" if (not is_rain and not is_snow and not is_storm) else None,
+                        reason=f"Low visibility / mist ({vis_str}, humidity {int(humidity)}%)",
+                        warmth=-0.10,
+                        chroma=_clamp(0.24 - 0.10 * fog_int, 0.12, 0.26),
+                        busyness=0.28,
+                        contrast=_clamp(0.28 - 0.10 * fog_int, 0.15, 0.30),
+                        tags={"fog": round(0.6 + 0.4 * fog_int, 2), "mist": 0.85, "calm": 0.4},
+                    )
+                )
+
+            # 2d. Wind speed & gusts signal (stacks independently with temp, rain, snow, fog!)
+            if is_windy or wind_int >= 0.30:
+                gust_str = f" (gusts {wind_gusts:.0f})" if wind_gusts > wind_speed + 5 else ""
+                dir_str = f" {wind_compass}" if wind_compass else ""
+                contributions.append(
+                    IntentContribution(
+                        source="weather:wind",
+                        plugin="weather",
+                        priority=65 if (not is_rain and not is_snow and not is_storm and not is_fog and elev >= -6.0) else 46,
+                        weight=w_base * (0.35 + 0.35 * wind_int),
+                        mood="windy" if (is_windy and not is_rain and not is_snow and not is_storm and not is_fog) else None,
+                        reason=f"Wind {wind_speed:.0f}km/h{dir_str}{gust_str}",
+                        busyness=_clamp(0.50 + 0.22 * wind_int, 0.48, 0.78),
+                        contrast=0.52,
+                        tags={
+                            "wind": round(0.5 + 0.5 * wind_int, 2),
+                            "sea": round(0.3 + 0.3 * wind_int, 2),
+                            "dramatic": round(0.2 + 0.3 * wind_int, 2),
+                        },
+                    )
+                )
 
     # 3. Geomagnetic space weather (NOAA Kp)
     kp = float(space.get("kp_index", 0.0) or 0.0)
     if kp >= 5.0:
         contributions.append(
             IntentContribution(
-                source="plugin:space",
+                source="space:geomagnetic",
                 plugin="space",
                 priority=85,
                 weight=_plugin_weight(plugin_configs, "space", 0.75),
@@ -383,10 +451,11 @@ def build_target_intent(
     if not solar.get("is_day", True) and lunar and lunar.get("is_full_moon"):
         contributions.append(
             IntentContribution(
-                source="plugin:lunar",
+                source="lunar:full_moon",
                 plugin="lunar",
                 priority=45,
                 weight=_plugin_weight(plugin_configs, "lunar", 0.25),
+                reason=f"Full moon ({int(float(lunar.get('illumination', 1.0) or 1.0) * 100)}% lit)",
                 brightness=0.24,
                 warmth=-0.35,
                 tags={"moon": 0.8, "night": 0.6, "nocturne": 0.6},
@@ -398,10 +467,11 @@ def build_target_intent(
         if mode_clean in ("contrary", "adaptive"):
             contributions.append(
                 IntentContribution(
-                    source="plugin:air_quality",
+                    source="air_quality:haze_counter",
                     plugin="air_quality",
                     priority=50,
                     weight=_plugin_weight(plugin_configs, "air_quality", 0.45),
+                    reason=f"Clear-air counter against haze (AQI {aqi.get('us_aqi', '-')})",
                     warmth=-0.35,
                     chroma=0.45,
                     tags={"clear": 0.8, "mountain": 0.6, "fog": -0.6},
@@ -410,26 +480,54 @@ def build_target_intent(
         else:
             contributions.append(
                 IntentContribution(
-                    source="plugin:air_quality",
+                    source="air_quality:haze",
                     plugin="air_quality",
                     priority=50,
                     weight=_plugin_weight(plugin_configs, "air_quality", 0.45),
+                    reason=f"Hazy air (AQI {aqi.get('us_aqi', '-')})",
                     warmth=0.35,
                     chroma=0.20,
                     tags={"fog": 0.8, "mist": 0.7, "haze": 0.7},
                 )
             )
 
-    # 6. Machine stress, fatigue, battery, and gentle seasonal/weekend rhythm
+    # 6. Calendar seasonal & weekend rhythm (uses CalendarPlugin, falling back to system dict if absent)
+    cal_src = calendar if calendar else system
+    season = str(cal_src.get("season", "")).strip().lower()
+    is_weekend = bool(cal_src.get("is_weekend", False))
+    rhythm_tags: Dict[str, float] = {}
+    cal_reasons: List[str] = []
+    if season in _OPPOSITE_SEASON:
+        rhythm_tags[season] = 0.55
+        rhythm_tags[_OPPOSITE_SEASON[season]] = -0.45
+        cal_reasons.append(season)
+    if is_weekend:
+        rhythm_tags["pastoral"] = 0.35
+        rhythm_tags["leisure"] = 0.35
+        cal_reasons.append("weekend")
+    if rhythm_tags:
+        contributions.append(
+            IntentContribution(
+                source="calendar:rhythm",
+                plugin="calendar" if calendar else "system",
+                priority=35,
+                weight=_plugin_weight(plugin_configs, "calendar", 0.35),
+                reason=f"Seasonal rhythm ({', '.join(cal_reasons)})",
+                tags=rhythm_tags,
+            )
+        )
+
+    # 7. Hardware stress, eye fatigue & low battery (wellbeing clamp group)
     stress = float(system.get("machine_stress", 0.0) or 0.0)
     if stress >= 0.65:
         if mode_clean == "mirror":
             contributions.append(
                 IntentContribution(
-                    source="plugin:system_stress",
+                    source="system:stress",
                     plugin="system",
                     priority=58,
                     weight=_plugin_weight(plugin_configs, "system", 0.45),
+                    reason=f"High machine load ({int(stress * 100)}%)",
                     chroma=0.75,
                     busyness=0.80,
                     tags={"storm": 0.7, "dramatic": 0.6},
@@ -438,10 +536,11 @@ def build_target_intent(
         else:
             contributions.append(
                 IntentContribution(
-                    source="plugin:system_stress",
+                    source="system:stress",
                     plugin="system",
                     priority=58,
                     weight=_plugin_weight(plugin_configs, "system", 0.45),
+                    reason=f"Calming clamp against high machine load ({int(stress * 100)}%)",
                     warmth=-0.25,
                     chroma=0.35,
                     busyness=0.25,
@@ -452,10 +551,11 @@ def build_target_intent(
     if system.get("is_fatigued"):
         contributions.append(
             IntentContribution(
-                source="plugin:fatigue",
+                source="system:fatigue",
                 plugin="system",
                 priority=72,
                 weight=_plugin_weight(plugin_configs, "system", 0.55),
+                reason=f"Eye-fatigue clamp ({system.get('today_screentime_hours', 0)}h screen time)",
                 brightness=0.30,
                 warmth=0.45,
                 chroma=0.35,
@@ -467,47 +567,29 @@ def build_target_intent(
     if system.get("is_low_battery"):
         contributions.append(
             IntentContribution(
-                source="plugin:battery",
+                source="system:battery",
                 plugin="system",
                 priority=78,
                 weight=_plugin_weight(plugin_configs, "system", 0.45),
+                reason=f"Low battery ({system.get('battery_percent')}%)",
                 brightness=0.22,
                 allow_video=False,
             )
         )
 
-    # Seasonal + weekend ambient tag bias (tags-only so wellbeing clamp never clamps axes)
-    season = str(system.get("season", "")).strip().lower()
-    is_weekend = bool(system.get("is_weekend", False))
-    rhythm_tags: Dict[str, float] = {}
-    if season in _OPPOSITE_SEASON:
-        rhythm_tags[season] = 0.55
-        rhythm_tags[_OPPOSITE_SEASON[season]] = -0.45
-    if is_weekend:
-        rhythm_tags["pastoral"] = 0.35
-        rhythm_tags["leisure"] = 0.35
-    if rhythm_tags:
-        contributions.append(
-            IntentContribution(
-                source="plugin:system_rhythm",
-                plugin="system",
-                priority=35,
-                weight=_plugin_weight(plugin_configs, "system", 0.35),
-                tags=rhythm_tags,
-            )
-        )
-
-    # 7. Desktop theme polarity (XDG Portal + Caelestia static scheme palette)
+    # 8. Desktop theme polarity (XDG Portal + Caelestia static scheme palette)
     if theme and theme.get("color_scheme") in ("dark", "light"):
         is_dark = theme.get("color_scheme") == "dark"
         theme_pal = list(theme.get("palette", [])) if not theme.get("is_dynamic", True) else []
+        sname = theme.get("scheme_name") or theme.get("source") or "system"
         if is_dark:
             contributions.append(
                 IntentContribution(
-                    source="plugin:theme",
+                    source="theme:dark",
                     plugin="theme",
                     priority=45,
                     weight=_plugin_weight(plugin_configs, "theme", 0.55),
+                    reason=f"Dark theme ({sname})",
                     brightness=0.34,
                     max_brightness=0.72,
                     palette=theme_pal,
@@ -517,10 +599,11 @@ def build_target_intent(
         else:
             contributions.append(
                 IntentContribution(
-                    source="plugin:theme",
+                    source="theme:light",
                     plugin="theme",
                     priority=45,
                     weight=_plugin_weight(plugin_configs, "theme", 0.55),
+                    reason=f"Light theme ({sname})",
                     brightness=0.68,
                     min_brightness=0.35,
                     palette=theme_pal,
@@ -528,14 +611,15 @@ def build_target_intent(
                 )
             )
 
-    # 8. Desktop context: fullscreen pause, focus session, DND, and active app
+    # 9. Desktop context: fullscreen pause, focus session, DND, and active app
     if desktop.get("is_fullscreen") and bool(policy_cfg.get("pause_on_fullscreen", True)):
         contributions.append(
             IntentContribution(
-                source="plugin:desktop_fullscreen",
+                source="desktop:fullscreen",
                 plugin="desktop",
                 priority=100,
                 weight=0.0,
+                reason="Fullscreen app active (pausing rotation)",
                 pause=True,
             )
         )
@@ -545,7 +629,7 @@ def build_target_intent(
         if phase == "focus":
             contributions.append(
                 IntentContribution(
-                    source="plugin:focus_mode",
+                    source="desktop:focus",
                     plugin="desktop",
                     priority=75,
                     weight=_plugin_weight(plugin_configs, "desktop", 0.65),
@@ -566,10 +650,11 @@ def build_target_intent(
         elif phase == "break":
             contributions.append(
                 IntentContribution(
-                    source="plugin:focus_break",
+                    source="desktop:break",
                     plugin="desktop",
                     priority=75,
                     weight=_plugin_weight(plugin_configs, "desktop", 0.45),
+                    reason="Focus break",
                     warmth=0.35,
                     chroma=0.55,
                     tags={"nature": 0.8, "pastoral": 0.6, "warm": 0.6},
@@ -578,10 +663,11 @@ def build_target_intent(
     elif desktop.get("dnd_engaged"):
         contributions.append(
             IntentContribution(
-                source="plugin:desktop_dnd",
+                source="desktop:dnd",
                 plugin="desktop",
                 priority=55,
                 weight=_plugin_weight(plugin_configs, "desktop", 0.45),
+                reason="Do Not Disturb active",
                 busyness=0.25,
                 tags={"calm": 0.7, "minimal": 0.6, "dramatic": -0.6, "macabre": -0.8},
             )
@@ -591,23 +677,25 @@ def build_target_intent(
         if active_app and any(tok in active_app for tok in _CODING_APPS):
             contributions.append(
                 IntentContribution(
-                    source="plugin:desktop_app",
+                    source="desktop:coding",
                     plugin="desktop",
                     priority=48,
                     weight=_plugin_weight(plugin_configs, "desktop", 0.35),
+                    reason=f"Coding/terminal app ({active_app})",
                     busyness=0.34,
                     tags={"calm": 0.45, "study": 0.4, "chaotic": -0.5, "macabre": -0.6},
                 )
             )
 
-    # 9. Audio / call activity (PipeWire / PulseAudio)
+    # 10. Audio / call activity (PipeWire / PulseAudio)
     if audio and audio.get("in_call"):
         contributions.append(
             IntentContribution(
-                source="plugin:audio_call",
+                source="audio:in_call",
                 plugin="audio",
                 priority=72,
                 weight=_plugin_weight(plugin_configs, "audio", 0.60),
+                reason="Active microphone / call stream",
                 busyness=0.22,
                 max_busyness=0.40,
                 tags={
@@ -620,7 +708,7 @@ def build_target_intent(
             )
         )
 
-    # 10. Music / MPRIS album-art palette echo & genre mood
+    # 11. Music / MPRIS album-art palette echo & genre mood
     if music.get("is_playing"):
         music_palette = (
             list(music.get("palette", []))
@@ -653,14 +741,16 @@ def build_target_intent(
             genre_tags = {"warm": 0.5, "social": 0.5}
 
         if music_palette or genre_tags or music_busy is not None:
+            track = f"{music.get('artist', '')} - {music.get('title', '')}".strip(" -")
             contributions.append(
                 IntentContribution(
-                    source="plugin:music",
+                    source="music:playing",
                     plugin="music",
                     priority=62,
                     weight=_plugin_weight(
                         plugin_configs, "music", float(policy_cfg.get("music_weight", 0.35))
                     ),
+                    reason=f"Now playing ({track or genre or 'MPRIS'})",
                     warmth=music_warmth,
                     chroma=music_chroma,
                     busyness=music_busy,
@@ -669,7 +759,7 @@ def build_target_intent(
                 )
             )
 
-    # 11. External plugin direct intent emission (no [[rules]] required!)
+    # 12. External plugin direct intent emission (no [[rules]] required!)
     builtin_names = {
         "location",
         "solar",
@@ -677,6 +767,7 @@ def build_target_intent(
         "weather",
         "air_quality",
         "space",
+        "calendar",
         "system",
         "theme",
         "desktop",
@@ -744,27 +835,29 @@ def build_target_intent(
             )
         )
 
-    # 12. Palette-locked policy or user target palette
+    # 13. Palette-locked policy or user target palette
     target_palette = policy_cfg.get("palette") or []
     if isinstance(target_palette, list) and target_palette:
         contributions.append(
             IntentContribution(
                 source="policy:palette",
+                plugin="",
                 priority=90 if mode_clean == "palette" else 40,
                 weight=0.85 if mode_clean == "palette" else 0.35,
                 mood="palette" if mode_clean == "palette" else None,
-                reason="Palette-locked selection" if mode_clean == "palette" else None,
+                reason="Configured target palette",
                 palette=[str(c) for c in target_palette],
             )
         )
 
-    # 13. Optional user-defined [[rules]] (highest priority override when matched)
+    # 14. Optional user-defined [[rules]] (highest priority override when matched)
     if rules:
         matched_rule = RuleEvaluator(rules=rules).evaluate(context)
         if matched_rule is not None:
             contributions.append(
                 IntentContribution(
                     source=f"rule:{matched_rule.name}",
+                    plugin="",
                     priority=95,
                     weight=float(matched_rule.weight),
                     mood=matched_rule.mood,
@@ -782,9 +875,13 @@ def build_target_intent(
 
     # Attach learned taste preferences for the dedicated taste scoring factor
     if isinstance(taste, dict) and taste.get("has_signal"):
+        obs = int(taste.get("observations", 0))
+        keeps = int(taste.get("keep_events", 0))
+        pins = int(taste.get("pin_events", 0))
+        skips = int(taste.get("skip_events", 0))
         intent.taste = {
             "has_signal": True,
-            "observations": int(taste.get("observations", 0)),
+            "observations": obs,
             "item_affinities": dict(taste.get("item_affinities", {})),
             "artist_affinities": dict(taste.get("artist_affinities", {})),
             "tag_affinities": dict(taste.get("tag_affinities", {})),
@@ -792,5 +889,16 @@ def build_target_intent(
         }
         if "plugin:taste" not in intent.contributors:
             intent.contributors.append("plugin:taste")
+        if "taste" not in intent.active_plugins:
+            intent.active_plugins.append("taste")
+        intent.signal_log.append(
+            {
+                "source": "taste:history",
+                "plugin": "taste",
+                "group": "taste",
+                "reason": f"Learned from {obs} history events ({keeps} keeps, {pins} pins, {skips} skips)",
+                "effects": "Feeds Taste score column",
+            }
+        )
 
     return intent

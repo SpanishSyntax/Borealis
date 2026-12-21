@@ -16,7 +16,8 @@ class DesktopContextPlugin(SignalPlugin):
     """Reads live Hyprland workspace/fullscreen state and Caelestia focus_session.json."""
 
     name = "desktop"
-    description = "Hyprland active workspace/app/fullscreen state and Caelestia focus/pomodoro state"
+    description = "Hyprland fullscreen/active app and Caelestia Focus/DND state"
+    affects = ["Detail Cap", "Calm/Focus Tags", "Fullscreen Pause"]
     default_ttl = 5
     capabilities = [
         "compositor",

@@ -68,7 +68,7 @@ contrast = 0.11
 # CRITERION GROUPS & ARBITRATION ("blend" | "priority" | "clamp")
 # ==============================================================================
 [groups.environment]
-members = ["solar", "weather", "air_quality", "space", "lunar"]
+members = ["solar", "weather", "air_quality", "space", "lunar", "calendar"]
 weight = 1.0
 arbitration = "blend"
 
@@ -113,6 +113,10 @@ interval = 60
 [plugins.lunar]
 enabled = true
 interval = 3600
+
+[plugins.calendar]
+enabled = true
+interval = 300
 
 [plugins.system]
 enabled = true

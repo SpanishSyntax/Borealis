@@ -354,15 +354,19 @@ class WallpaperScorer:
             eff = effective_weights
 
         labels = [
-            ("visual", "vis"),
-            ("tags", "tag"),
-            ("palette", "pal"),
-            ("taste", "taste"),
+            ("visual", "Visual"),
+            ("tags", "Tags"),
+            ("palette", "Palette"),
+            ("taste", "Taste"),
         ]
-        terms = [f"{eff[k]:.2f}·{short}" for k, short in labels if eff.get(k, 0.0) > 1e-4]
+        terms = [
+            f"{round(eff[k] * 100)}% {name}"
+            for k, name in labels
+            if eff.get(k, 0.0) > 1e-4
+        ]
         if not terms:
-            terms = ["1.00·vis"]
-        return f"({' + '.join(terms)} + aspect) × w - rec"
+            terms = ["100% Visual"]
+        return " + ".join(terms)
 
     def sampling_probabilities(
         self, ranked: Sequence[ScoredCandidate]

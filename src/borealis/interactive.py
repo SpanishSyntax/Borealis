@@ -180,47 +180,191 @@ def display_catalog_table(
             print(f"{r[0]:<44} {r[1]:<4} {r[2]:>5}  {r[3]}")
 
 
+def _describe_brightness(val: float) -> str:
+    if val <= 0.22:
+        return "very dark"
+    if val <= 0.38:
+        return "dark"
+    if val <= 0.58:
+        return "balanced"
+    if val <= 0.76:
+        return "bright"
+    return "very bright"
+
+
+def _describe_warmth(val: float) -> str:
+    if val <= -0.40:
+        return "cool blue"
+    if val <= -0.12:
+        return "slightly cool"
+    if val < 0.12:
+        return "neutral"
+    if val < 0.40:
+        return "slightly warm"
+    return "warm amber"
+
+
+def _describe_chroma(val: float) -> str:
+    if val <= 0.22:
+        return "subtle"
+    if val <= 0.42:
+        return "muted & earthy"
+    if val <= 0.65:
+        return "balanced color"
+    return "vivid"
+
+
+def _describe_busyness(val: float) -> str:
+    if val <= 0.26:
+        return "minimalist"
+    if val <= 0.44:
+        return "calm"
+    if val <= 0.62:
+        return "moderate detail"
+    return "rich & busy"
+
+
+def _describe_contrast(val: float) -> str:
+    if val <= 0.28:
+        return "soft & flat"
+    if val <= 0.46:
+        return "gentle contrast"
+    if val <= 0.62:
+        return "dramatic light/shadow"
+    return "high chiaroscuro"
+
+
+def _wrap_tokens(tokens: Sequence[str], max_len: int = 56) -> List[str]:
+    """Wrap comma-separated tokens into lines that fit cleanly inside a Prism panel."""
+    lines: List[str] = []
+    cur = ""
+    for tok in tokens:
+        sep = ", " if cur else ""
+        if cur and len(cur) + len(sep) + len(tok) > max_len:
+            lines.append(cur)
+            cur = tok
+        else:
+            cur = f"{cur}{sep}{tok}"
+    if cur:
+        lines.append(cur)
+    return lines
+
+
 def display_explain(data: Dict[str, Any]) -> None:
-    """Render scoring formula, criterion groups table, and ranked top-N candidates with odds."""
+    """Render spacious, plain-English target profile, active signal votes, groups, and top candidates."""
     intent = data["intent"]
     axes = data.get("axes", {})
     sampling = data.get("sampling", {})
     bounds = intent.get("bounds", {})
     tags = intent.get("tags", {})
+    active_factors = data.get("active_factors", {})
+    palette = intent.get("palette", [])
 
-    axes_str = (
-        f"L:{axes.get('brightness', 0.34):.2f}  "
-        f"W:{axes.get('warmth', 0.25):.2f}  "
-        f"C:{axes.get('chroma', 0.16):.2f}  "
-        f"B:{axes.get('busyness', 0.14):.2f}  "
-        f"K:{axes.get('contrast', 0.11):.2f}"
-    )
     formula_str = str(data.get("formula_display") or data.get("formula") or "default")
     sharpness = data.get("visual_sharpness", 1.8)
     top_k = sampling.get("top_k", 8)
     temp = sampling.get("temperature", 0.12)
 
-    target_k = f"  K={intent['contrast']}" if intent.get("contrast") is not None else ""
-    lines = [
-        f"{ui.bold('Mood:')}      {ui.magenta(str(intent['mood']))} via {ui.cyan(str(data['policy']))}  {ui.dim(str(intent['reason']))}",
-        f"{ui.bold('Target:')}    L={intent['brightness']}  W={intent['warmth']:+}  C={intent['chroma']}  B={intent['busyness']}{target_k}",
-        f"{ui.bold('Formula:')}   {ui.cyan(formula_str)}  {ui.dim(f'(γ={sharpness})')}",
-        f"{ui.bold('OKLab:')}     {ui.dim(axes_str)}  |  {ui.bold('Softmax:')} top {top_k}, T={temp}",
-    ]
-    if bounds:
-        bounds_str = ", ".join(f"{k}={v}" for k, v in bounds.items())
-        lines.append(f"{ui.bold('Clamps:')}    {ui.yellow(bounds_str)}")
-    if tags:
-        tags_str = ", ".join(f"{k}:{v:+.1f}" for k, v in tags.items())
-        lines.append(f"{ui.bold('Tags:')}      {ui.dim(tags_str)}")
+    b_val = float(intent["brightness"])
+    w_val = float(intent["warmth"])
+    c_val = float(intent["chroma"])
+    d_val = float(intent["busyness"])
+    k_val = intent.get("contrast")
 
-    ui.panel(f"SCORING ENGINE ({data['total_candidates']} candidates)", lines)
+    b_lim = ""
+    if "max_brightness" in bounds:
+        b_lim = f" · limit ≤ {bounds['max_brightness']}"
+    elif "min_brightness" in bounds:
+        b_lim = f" · limit ≥ {bounds['min_brightness']}"
+    d_lim = f" · limit ≤ {bounds['max_busyness']}" if "max_busyness" in bounds else ""
+    c_lim = f" · limit ≤ {bounds['max_chroma']}" if "max_chroma" in bounds else ""
+
+    b_pct = round(axes.get("brightness", 0.34) * 100)
+    w_pct = round(axes.get("warmth", 0.25) * 100)
+    c_pct = round(axes.get("chroma", 0.16) * 100)
+    d_pct = round(axes.get("busyness", 0.14) * 100)
+    k_pct = round(axes.get("contrast", 0.11) * 100)
+    policy_label = f"(policy: {data['policy']})"
+
+    lines = [
+        f"{ui.bold('Mood:')}        {ui.magenta(str(intent['mood']))}  {ui.dim(policy_label)}",
+        f"{ui.bold('Why:')}         {ui.dim(str(intent['reason']))}",
+        "",
+        f"{ui.bold('Brightness:')}  {b_val:>5.2f}  {_describe_brightness(b_val):<22} {ui.dim(f'({b_pct}% of visual{b_lim})')}",
+        f"{ui.bold('Warmth:')}      {w_val:>+5.2f}  {_describe_warmth(w_val):<22} {ui.dim(f'({w_pct}% of visual)')}",
+        f"{ui.bold('Color:')}       {c_val:>5.2f}  {_describe_chroma(c_val):<22} {ui.dim(f'({c_pct}% of visual{c_lim})')}",
+        f"{ui.bold('Detail:')}      {d_val:>5.2f}  {_describe_busyness(d_val):<22} {ui.dim(f'({d_pct}% of visual{d_lim})')}",
+    ]
+    if k_val is not None:
+        kv = float(k_val)
+        lines.append(
+            f"{ui.bold('Contrast:')}    {kv:>5.2f}  {_describe_contrast(kv):<22} {ui.dim(f'({k_pct}% of visual)')}"
+        )
+
+    lines.append("")
+    lines.append(f"{ui.bold('Score Mix:')}   {ui.cyan(formula_str)}")
+    lines.append(
+        f"{ui.bold('Selection:')}   Weighted pick from top {top_k}  {ui.dim(f'(variety {temp}, sharpness {sharpness})')}"
+    )
+
+    inactive_labels = {
+        "tags": "Tags (no tagged wallpapers or intent tags)",
+        "palette": "Palette (no playing music or static theme)",
+        "taste": "Taste (need more history)",
+    }
+    inactive = [
+        inactive_labels[k]
+        for k in ("tags", "palette", "taste")
+        if k in active_factors and not active_factors[k]
+    ]
+    if inactive:
+        lines.append(f"{ui.bold('Inactive:')}    {ui.dim(', '.join(inactive))}")
+
+    if palette:
+        lines.append(f"{ui.bold('Palette:')}     {ui.dim('  '.join(palette[:5]))}")
+
+    if tags:
+        boosts = [f"{k} ({v:+.1f})" for k, v in sorted(tags.items(), key=lambda kv: -kv[1]) if v > 0]
+        vetoes = [f"{k} ({v:+.1f})" for k, v in sorted(tags.items(), key=lambda kv: kv[1]) if v < 0]
+        if boosts:
+            for i, chunk in enumerate(_wrap_tokens(boosts)):
+                lbl = ui.bold("Boost Tags: ") if i == 0 else "            "
+                lines.append(f"{lbl} {ui.green(chunk)}")
+        if vetoes:
+            for i, chunk in enumerate(_wrap_tokens(vetoes)):
+                lbl = ui.bold("Veto Tags:  ") if i == 0 else "            "
+                lines.append(f"{lbl} {ui.dim(chunk)}")
+
+    ui.panel(f"TARGET PROFILE ({data['total_candidates']} candidates)", lines)
+
+    signal_log = intent.get("signal_log", [])
+    if signal_log:
+        s_rows = [
+            [
+                str(s.get("source", "")),
+                str(s.get("group", "")),
+                str(s.get("reason", "")),
+                str(s.get("effects", "—")),
+            ]
+            for s in signal_log
+        ]
+        if hasattr(ui, "table"):
+            ui.table(
+                headers=["Signal", "Group", "Why It Fired", "Contribution"],
+                rows=s_rows,
+                alignments=["left", "center", "left", "left"],
+                title="ACTIVE SIGNALS (WHAT VOTED RIGHT NOW)",
+            )
+        else:
+            for r in s_rows:
+                print(f"{r[0]:<22} {r[1]:<12} {r[2]:<36} {r[3]}")
 
     groups = data.get("groups", [])
     if groups:
         g_rows = []
         for g in groups:
             active_set = set(g.get("active_members", g.get("members", [])))
+            voted = g.get("voted_members", [])
             members_str = ", ".join(
                 m if m in active_set else f"{m}(off)" for m in g.get("members", [])
             )
@@ -229,19 +373,20 @@ def display_explain(data: Dict[str, Any]) -> None:
                     str(g["name"]),
                     str(g["arbitration"]),
                     f"{float(g['weight']):.2f}",
+                    ", ".join(voted) if voted else "—",
                     members_str or "—",
                 ]
             )
         if hasattr(ui, "table"):
             ui.table(
-                headers=["Group", "Mode", "Weight", "Members"],
+                headers=["Group", "Mode", "Weight", "Voted Now", "Plugins"],
                 rows=g_rows,
-                alignments=["left", "center", "right", "left"],
-                title="CRITERION GROUPS",
+                alignments=["left", "center", "right", "left", "left"],
+                title="SIGNAL GROUPS",
             )
         else:
             for r in g_rows:
-                print(f"{r[0]:<14} {r[1]:<10} {r[2]:>5}  {r[3]}")
+                print(f"{r[0]:<14} {r[1]:<10} {r[2]:>5}  {r[3]:<18}  {r[4]}")
 
     top = data.get("top", [])
     if top:
@@ -265,14 +410,14 @@ def display_explain(data: Dict[str, Any]) -> None:
             )
         if hasattr(ui, "table"):
             ui.table(
-                headers=["#", "Odds", "Score", "Vis", "Tag", "Pal", "Tst", "Rec", "Wallpaper"],
+                headers=["#", "Chance", "Score", "Visual", "Tags", "Palette", "Taste", "Recent", "Wallpaper"],
                 rows=rows,
                 alignments=["right", "right", "right", "right", "right", "right", "right", "right", "left"],
                 title="TOP SCORED CANDIDATES",
             )
         else:
             for r in rows:
-                print(f"{r[0]:<3} {r[1]:>4} {r[2]}  {r[3]}  {r[4]}  {r[5]}  {r[6]}  {r[7]}  {r[8]}")
+                print(f"{r[0]:<3} {r[1]:>6} {r[2]}  {r[3]}  {r[4]}  {r[5]}  {r[6]}  {r[7]}  {r[8]}")
 
 
 def _render_item_card(entry: CatalogEntry, is_current: bool, is_pinned: bool) -> None:
@@ -288,10 +433,13 @@ def _render_item_card(entry: CatalogEntry, is_current: bool, is_pinned: bool) ->
     pal_str = " ".join(entry.palette[:5]) if entry.palette else "—"
 
     lines = [
-        f"{ui.bold('File:')}     {ui.bold_cyan(entry.path.name)}{badge_str}",
-        f"{ui.bold('Media:')}    {entry.media_type} ({dim_str})  ·  weight ×{entry.weight:.2f}{shown_str}",
-        f"{ui.bold('OKLab:')}    L={entry.brightness:.2f}  W={entry.warmth:+.2f}  C={entry.chroma:.2f}  B={entry.busyness:.2f}  K={entry.contrast:.2f}",
-        f"{ui.bold('Palette:')}  {ui.dim(pal_str)}",
+        f"{ui.bold('File:')}       {ui.bold_cyan(entry.path.name)}{badge_str}",
+        f"{ui.bold('Artist:')}     {entry.artist or ui.dim('unspecified')}",
+        f"{ui.bold('Media:')}      {entry.media_type} ({dim_str})  ·  weight ×{entry.weight:.2f}{shown_str}",
+        f"{ui.bold('Brightness:')} {entry.brightness:.2f} ({_describe_brightness(entry.brightness)})   {ui.bold('Warmth:')} {entry.warmth:+.2f} ({_describe_warmth(entry.warmth)})",
+        f"{ui.bold('Color:')}      {entry.chroma:.2f} ({_describe_chroma(entry.chroma)})   {ui.bold('Detail:')} {entry.busyness:.2f} ({_describe_busyness(entry.busyness)})",
+        f"{ui.bold('Contrast:')}   {entry.contrast:.2f} ({_describe_contrast(entry.contrast)})",
+        f"{ui.bold('Palette:')}    {ui.dim(pal_str)}",
     ]
 
     grouped = _group_tags_by_axis(list(entry.tags))
@@ -562,8 +710,8 @@ def _backup_or_restore_tags(engine: BorealisEngine) -> None:
         ui.success(f"Imported {count} records from {ui.cyan(str(file_path))}")
 
 
-def _quick_mood_line(engine: BorealisEngine) -> str:
-    """Fast cached mood + formula summary for the welcome box."""
+def _hub_summary_lines(engine: BorealisEngine) -> List[str]:
+    """Rich plain-English mood, target look, active weights, and voted plugins for the hub."""
     ctx = engine.bus.collect(force=False, offline=True)
     intent = build_target_intent(
         context=ctx,
@@ -573,7 +721,24 @@ def _quick_mood_line(engine: BorealisEngine) -> str:
         groups=engine.config.groups,
         plugin_configs=engine.config.plugin_configs,
     )
-    return f"{ui.magenta(intent.mood)} via {ui.cyan(intent.policy)}  {ui.dim(intent.reason)}"
+    entries = engine.catalog.list_entries()
+    eff, _ = engine.scorer.resolve_active_weights(entries, intent)
+    look_words = [
+        _describe_brightness(intent.brightness),
+        _describe_warmth(intent.warmth),
+        _describe_chroma(intent.chroma),
+        _describe_busyness(intent.busyness),
+    ]
+    if intent.contrast is not None:
+        look_words.append(_describe_contrast(intent.contrast))
+
+    voted = ", ".join(intent.active_plugins) if intent.active_plugins else "none"
+    return [
+        f"{ui.bold('Mood:')}      {ui.magenta(intent.mood)} ({ui.cyan(intent.policy)}) — {ui.dim(intent.reason)}",
+        f"{ui.bold('Looking:')}   {' · '.join(look_words)}",
+        f"{ui.bold('Weights:')}   {ui.cyan(engine.scorer.formula_display(eff))}",
+        f"{ui.bold('Voted:')}     {ui.dim(voted)}",
+    ]
 
 
 def run_interactive_hub(
@@ -595,7 +760,7 @@ def run_interactive_hub(
         enabled_n = sum(1 for p in plist if p["enabled"])
         axes_map = engine.catalog.get_axes_summary()
         tag_count = sum(len(v) for v in axes_map.values())
-        tags_desc = f"{len(axes_map)} axes · {tag_count} tags" if axes_map else "no tags yet"
+        tags_desc = f"{len(axes_map)} categories · {tag_count} tags" if axes_map else "no tags yet"
 
         state_bits: List[str] = []
         if engine.paused:
@@ -604,32 +769,34 @@ def run_interactive_hub(
             state_bits.append(ui.yellow("PINNED"))
         state_str = " · ".join(state_bits) if state_bits else ui.green("ACTIVE")
 
+        summary = [
+            f"{ui.bold('Wallpaper:')} {ui.bold_cyan(cur_name)}  [{state_str}]",
+            *_hub_summary_lines(engine),
+            f"{ui.bold('Output:')}    {ui.cyan(target_desc)}  ·  {engine.indexed_count} indexed assets",
+        ]
+
         print()
         ui.panel(
             "BOREALIS CONTROL CENTER",
-            [
-                f"{ui.bold('Active:')}   {ui.bold_cyan(cur_name)}  [{state_str}]",
-                f"{ui.bold('Mood:')}     {_quick_mood_line(engine)}",
-                f"{ui.bold('Target:')}   {ui.cyan(target_desc)}  ·  {engine.indexed_count} assets",
-            ],
+            summary,
             border_color="1;36",
         )
 
         actions: List[Tuple[str, str, str]] = [
-            ("catalog", "Catalog", f"{engine.indexed_count} wallpapers"),
-            ("tags", "Tags", tags_desc),
-            ("next", "Next", "Switch now"),
-            ("prev", "Previous", "Last shown"),
-            ("apply", "Apply", "Guarded step"),
-            ("explain", "Explain", "Formula, groups & odds"),
-            ("plugins", "Plugins", f"{enabled_n}/{len(plist)} enabled"),
-            ("policy", "Policy", engine.config.policy_mode),
-            ("target", "Target", target_desc),
-            ("pause_toggle", "Rotation", "paused" if engine.paused else "active"),
-            ("pin_toggle", "Pin", "pinned" if engine.pinned_path else "unpinned"),
-            ("status", "Telemetry", "Live signals"),
-            ("backup", "Backup", "Export / import tags"),
-            ("index", "Index", "Rescan catalog"),
+            ("explain", "Explain Decision", "See why each wallpaper scored what it did"),
+            ("status", "Live Telemetry", "Inspect raw weather, sun, theme, desktop & taste data"),
+            ("catalog", "Browse Catalog", f"Search & edit tags across {engine.indexed_count} wallpapers"),
+            ("tags", "Browse Tags", tags_desc),
+            ("next", "Next Wallpaper", "Immediately pick and apply a fresh wallpaper"),
+            ("prev", "Previous Wallpaper", "Revert to the last shown wallpaper"),
+            ("apply", "Run Rotation Step", "Guarded apply (respects pause, pin, cooldown, fullscreen)"),
+            ("plugins", "Configure Plugins", f"{enabled_n}/{len(plist)} enabled — toggle sensors on/off"),
+            ("policy", "Selection Policy", f"Current: {engine.config.policy_mode} (adaptive / mirror / contrary / palette)"),
+            ("target", "Output Target", f"Current: {target_desc}"),
+            ("pause_toggle", "Rotation Toggle", "Currently paused" if engine.paused else "Currently active"),
+            ("pin_toggle", "Pin Current", "Currently pinned" if engine.pinned_path else "Not pinned"),
+            ("backup", "Backup Tags", "Export or import portable tags JSON"),
+            ("index", "Re-index Library", "Scan wallpaper folders & recompute visual metrics"),
             ("exit", "Exit", ""),
         ]
 

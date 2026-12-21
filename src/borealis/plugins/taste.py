@@ -18,6 +18,7 @@ class TastePlugin(SignalPlugin):
 
     name = "taste"
     description = "Implicit dwell-time, pin, and quick-skip preference learner from catalog.db"
+    affects = ["Taste Score (Item, Artist & Tag Affinity)"]
     default_ttl = 60
     capabilities = [
         "has_signal",

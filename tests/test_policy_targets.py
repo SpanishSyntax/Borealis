@@ -354,3 +354,46 @@ def test_theme_audio_weather_wind_and_taste_scoring(tmp_path: Path):
     assert ranked[0].score - ranked[1].score > 0.30
     store.close()
 
+
+def test_orthogonal_weather_signals_stack_and_policy_owns_cozy():
+    # Cold + snowing + foggy + windy in mirror mode -> ALL weather signals stack cleanly
+    ctx = {
+        "solar": {"elevation_deg": 18.0, "zenith_deg": 72.0, "is_day": True},
+        "weather": {
+            "temperature": -2.0,
+            "apparent_temperature": -7.0,
+            "humidity": 95,
+            "clouds": 95,
+            "visibility_m": 600.0,
+            "fog_intensity": 0.9,
+            "snowfall_cm": 2.0,
+            "snow_intensity": 0.67,
+            "wind_speed": 35.0,
+            "wind_gusts": 48.0,
+            "wind_compass": "NW",
+            "wind_intensity": 0.65,
+            "is_snowing": True,
+            "is_foggy": True,
+            "is_windy": True,
+            "description": "Moderate snow",
+        },
+        "calendar": {"season": "winter", "is_weekend": False},
+    }
+    mirror = build_target_intent(ctx, mode="mirror")
+    sources = {s["source"] for s in mirror.signal_log}
+    assert "weather:thermal" in sources
+    assert "weather:snow" in sources
+    assert "weather:fog" in sources
+    assert "weather:wind" in sources
+    assert "calendar:rhythm" in sources
+    assert mirror.tags.get("snow", 0.0) > 0.0
+    assert mirror.tags.get("fog", 0.0) > 0.0
+    assert mirror.tags.get("wind", 0.0) > 0.0
+
+    # Adaptive mode attributes cozy counter-mood to policy, NOT weather sensor
+    adaptive = build_target_intent(ctx, mode="adaptive")
+    a_sources = {s["source"]: s["group"] for s in adaptive.signal_log}
+    assert a_sources.get("policy:cozy_counter") == "policy"
+    assert adaptive.mood == "cozy"
+
+

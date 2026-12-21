@@ -29,6 +29,7 @@ class ThemePlugin(SignalPlugin):
 
     name = "theme"
     description = "XDG Portal dark/light preference and Caelestia static scheme palette"
+    affects = ["Brightness Bias/Cap", "Palette", "Dark/Bright Tags"]
     default_ttl = 15
     capabilities = [
         "color_scheme",

@@ -24,7 +24,8 @@ class AudioContextPlugin(SignalPlugin):
     """Detects active microphone/call streams and default sink volume via wpctl/pactl."""
 
     name = "audio"
-    description = "PipeWire/PulseAudio active call/microphone detection and sink volume"
+    description = "PipeWire/PulseAudio active microphone/call detection and sink volume"
+    affects = ["Detail Cap (In Call)", "Calm Tags"]
     default_ttl = 10
     capabilities = ["in_call", "mic_active", "sink_active", "volume", "muted", "backend"]
     network = False

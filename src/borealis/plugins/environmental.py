@@ -57,7 +57,8 @@ class LocationPlugin(SignalPlugin):
     """Determines geographical coordinates via manual config or IP geolocation."""
 
     name = "location"
-    description = "Geographic coordinates (manual override or IP geolocation)"
+    description = "Geographic coordinates (manual override or IP geolocation for solar & weather)"
+    affects = ["Coordinates (feeds Solar, Weather, AQI)"]
     default_ttl = 86400
     capabilities = ["latitude", "longitude", "city", "country", "source"]
     network = True
@@ -144,10 +145,13 @@ class SolarPlugin(SignalPlugin):
     """Astronomical solar elevation using UTC, longitude, and equation of time."""
 
     name = "solar"
-    description = "True astronomical solar elevation, golden/blue hour, and cloud-adjusted lumens"
+    description = "Astronomical sun elevation, zenith, azimuth, sunrise/sunset progress, and cloud-adjusted lumens"
+    affects = ["Brightness", "Warmth", "Contrast", "Time Tags", "Night Cap"]
     default_ttl = 60
     capabilities = [
         "elevation_deg",
+        "zenith_deg",
+        "azimuth_deg",
         "sin_elevation",
         "estimated_lumens",
         "phase",
@@ -207,6 +211,18 @@ class SolarPlugin(SignalPlugin):
 
         clamped_sin = max(-1.0, min(1.0, sin_elevation))
         elevation_deg = math.degrees(math.asin(clamped_sin))
+        zenith_deg = 90.0 - elevation_deg
+
+        # Solar azimuth (0=N, 90=E, 180=S, 270=W)
+        cos_zen = max(-1.0, min(1.0, clamped_sin))
+        sin_zen = math.sqrt(max(0.0, 1.0 - cos_zen * cos_zen))
+        denom = math.cos(lat_rad) * sin_zen
+        if abs(denom) > 1e-6:
+            cos_az = (math.sin(declination) - math.sin(lat_rad) * cos_zen) / denom
+            az = math.degrees(math.acos(max(-1.0, min(1.0, cos_az))))
+            azimuth_deg = (360.0 - az) if hour_angle_deg > 0.0 else az
+        else:
+            azimuth_deg = 180.0 if lat >= 0.0 else 0.0
 
         if elevation_deg < -18.0:
             phase = "astronomical_night"
@@ -273,6 +289,8 @@ class SolarPlugin(SignalPlugin):
             "declination": round(declination, 5),
             "sin_elevation": round(clamped_sin, 5),
             "elevation_deg": round(elevation_deg, 2),
+            "zenith_deg": round(zenith_deg, 2),
+            "azimuth_deg": round(azimuth_deg, 1),
             "estimated_lumens": round(estimated_lumens, 1),
             "phase": phase,
             "time_of_day": time_of_day,
@@ -289,7 +307,8 @@ class LunarPlugin(SignalPlugin):
     """Pure-math lunar cycle phase and illumination."""
 
     name = "lunar"
-    description = "Local astronomical lunar phase and illumination fraction"
+    description = "Astronomical moon phase and illumination fraction (accents clear nights)"
+    affects = ["Night Warmth", "Brightness", "Moon Tags"]
     default_ttl = 3600
     capabilities = ["illumination", "age_days", "phase", "is_full_moon", "is_new_moon"]
     network = False
@@ -335,17 +354,30 @@ class WeatherPlugin(SignalPlugin):
     """Real-time terrestrial weather via Open-Meteo (free, no API key)."""
 
     name = "weather"
-    description = "Real-time weather via Open-Meteo (temp, humidity, clouds, rain/snow/storm, wind)"
+    description = "Raw Open-Meteo meteorology: temp, dew point, visibility, rain/snowfall, wind speed/gusts/dir, pressure"
+    affects = ["Warmth", "Brightness", "Color", "Detail", "Contrast", "Weather Tags"]
     default_ttl = 900
     capabilities = [
         "temperature",
         "apparent_temperature",
+        "dew_point",
+        "dew_spread",
         "humidity",
         "clouds",
+        "visibility_m",
+        "fog_intensity",
         "precipitation_mm",
+        "rain_mm",
+        "snowfall_cm",
         "precip_intensity",
+        "rain_intensity",
+        "snow_intensity",
         "wind_speed",
+        "wind_gusts",
+        "wind_direction",
+        "wind_compass",
         "wind_intensity",
+        "surface_pressure",
         "wmo_code",
         "description",
         "is_raining",
@@ -356,70 +388,148 @@ class WeatherPlugin(SignalPlugin):
     ]
     network = True
 
+    @staticmethod
+    def _deg_to_compass(deg: float) -> str:
+        dirs = ("N", "NE", "E", "SE", "S", "SW", "W", "NW")
+        idx = int(((deg % 360.0) + 22.5) // 45.0) % 8
+        return dirs[idx]
+
     def fetch(self, context: Dict[str, Any]) -> Dict[str, Any]:
         location = context.get("location", {})
         lat = float(location.get("latitude", 0.0))
         lon = float(location.get("longitude", 0.0))
 
-        url = (
-            f"https://api.open-meteo.com/v1/forecast?"
-            f"latitude={lat:.4f}&longitude={lon:.4f}"
-            f"&current=temperature_2m,relative_humidity_2m,apparent_temperature,"
-            f"precipitation,weather_code,cloud_cover,wind_speed_10m"
+        full_fields = (
+            "temperature_2m,relative_humidity_2m,apparent_temperature,dew_point_2m,"
+            "precipitation,rain,showers,snowfall,weather_code,cloud_cover,visibility,"
+            "wind_speed_10m,wind_gusts_10m,wind_direction_10m,surface_pressure"
         )
-        try:
-            data = _http_get_json(url, timeout=5.0)
-            if isinstance(data, dict) and "current" in data:
-                cur = data["current"]
-                temp = float(cur.get("temperature_2m", 15.0))
-                apparent = float(cur.get("apparent_temperature", temp))
-                humidity = int(cur.get("relative_humidity_2m", 50))
-                clouds = int(cur.get("cloud_cover", 0))
-                precip = float(cur.get("precipitation", 0.0))
-                wind = float(cur.get("wind_speed_10m", 0.0))
-                code = int(cur.get("weather_code", 0))
-                desc = WMO_DESCRIPTIONS.get(code, f"WMO {code}")
+        basic_fields = (
+            "temperature_2m,relative_humidity_2m,apparent_temperature,"
+            "precipitation,weather_code,cloud_cover,wind_speed_10m"
+        )
+        data = None
+        for fields in (full_fields, basic_fields):
+            url = (
+                f"https://api.open-meteo.com/v1/forecast?"
+                f"latitude={lat:.4f}&longitude={lon:.4f}&current={fields}"
+            )
+            try:
+                cand = _http_get_json(url, timeout=5.0)
+                if isinstance(cand, dict) and "current" in cand:
+                    data = cand
+                    break
+            except Exception:
+                continue
 
-                is_raining = precip > 0.1 or code in {
-                    51, 53, 55, 56, 57, 61, 63, 65, 66, 67, 80, 81, 82, 95, 96, 99
-                }
-                is_snowing = code in {71, 73, 75, 77, 85, 86}
-                is_foggy = code in {45, 48}
-                is_stormy = code in {95, 96, 99} or wind >= 50.0
-                is_windy = wind >= 25.0
-                precip_intensity = round(max(0.0, min(1.0, precip / 8.0)), 3)
-                wind_intensity = round(max(0.0, min(1.0, (wind - 10.0) / 40.0)), 3)
+        if isinstance(data, dict) and "current" in data:
+            cur = data["current"]
+            temp = float(cur.get("temperature_2m", 15.0) or 15.0)
+            apparent = float(cur.get("apparent_temperature", temp) or temp)
+            humidity = int(cur.get("relative_humidity_2m", 50) or 50)
+            dew_point = float(
+                cur.get("dew_point_2m")
+                if cur.get("dew_point_2m") is not None
+                else (temp - ((100.0 - humidity) / 5.0))
+            )
+            dew_spread = round(max(0.0, temp - dew_point), 1)
+            clouds = int(cur.get("cloud_cover", 0) or 0)
+            vis_raw = cur.get("visibility")
+            visibility_m = float(vis_raw) if vis_raw is not None else 15000.0
 
-                return {
-                    "temperature": round(temp, 1),
-                    "apparent_temperature": round(apparent, 1),
-                    "humidity": humidity,
-                    "clouds": clouds,
-                    "precipitation_mm": round(precip, 2),
-                    "precip_intensity": precip_intensity,
-                    "wind_speed": round(wind, 1),
-                    "wind_intensity": wind_intensity,
-                    "wmo_code": code,
-                    "description": desc,
-                    "is_raining": is_raining,
-                    "is_snowing": is_snowing,
-                    "is_foggy": is_foggy,
-                    "is_stormy": is_stormy,
-                    "is_windy": is_windy,
-                    "online": True,
-                }
-        except Exception:
-            pass
+            precip = float(cur.get("precipitation", 0.0) or 0.0)
+            rain_part = float(cur.get("rain", 0.0) or 0.0)
+            showers_part = float(cur.get("showers", 0.0) or 0.0)
+            snowfall = float(cur.get("snowfall", 0.0) or 0.0)
+            rain_mm = rain_part + showers_part
+            if rain_mm <= 0.0 and precip > 0.0 and snowfall <= 0.0:
+                rain_mm = precip
+
+            wind = float(cur.get("wind_speed_10m", 0.0) or 0.0)
+            gusts = float(cur.get("wind_gusts_10m", wind) or wind)
+            wind_dir = float(cur.get("wind_direction_10m", 0.0) or 0.0)
+            pressure = float(cur.get("surface_pressure", 1013.2) or 1013.2)
+            code = int(cur.get("weather_code", 0) or 0)
+            desc = WMO_DESCRIPTIONS.get(code, f"WMO {code}")
+
+            is_snowing = snowfall > 0.05 or code in {71, 73, 75, 77, 85, 86}
+            is_raining = (
+                rain_mm > 0.1
+                or (precip > 0.1 and not is_snowing)
+                or code in {51, 53, 55, 56, 57, 61, 63, 65, 66, 67, 80, 81, 82, 95, 96, 99}
+            )
+            is_foggy = visibility_m < 1500.0 or code in {45, 48}
+            is_stormy = code in {95, 96, 99} or wind >= 50.0 or gusts >= 65.0
+            is_windy = wind >= 25.0 or gusts >= 40.0
+
+            # Continuous normalized intensities in [0.0, 1.0]
+            vis_fog = max(0.0, min(1.0, (5000.0 - visibility_m) / 4200.0))
+            dew_fog = max(0.0, min(1.0, (2.0 - dew_spread) / 2.0)) * (
+                1.0 if humidity >= 88 else 0.0
+            )
+            wmo_fog = 0.85 if code in {45, 48} else 0.0
+            fog_intensity = round(max(vis_fog, dew_fog, wmo_fog), 3)
+
+            rain_intensity = round(max(0.0, min(1.0, rain_mm / 8.0)), 3)
+            snow_intensity = round(max(0.0, min(1.0, snowfall / 3.0)), 3)
+            precip_intensity = round(
+                max(rain_intensity, snow_intensity, max(0.0, min(1.0, precip / 8.0))), 3
+            )
+            effective_wind = max(wind, gusts * 0.75)
+            wind_intensity = round(max(0.0, min(1.0, (effective_wind - 10.0) / 40.0)), 3)
+
+            return {
+                "temperature": round(temp, 1),
+                "apparent_temperature": round(apparent, 1),
+                "dew_point": round(dew_point, 1),
+                "dew_spread": dew_spread,
+                "humidity": humidity,
+                "clouds": clouds,
+                "visibility_m": round(visibility_m, 0),
+                "fog_intensity": fog_intensity,
+                "precipitation_mm": round(precip, 2),
+                "rain_mm": round(rain_mm, 2),
+                "snowfall_cm": round(snowfall, 2),
+                "precip_intensity": precip_intensity,
+                "rain_intensity": rain_intensity,
+                "snow_intensity": snow_intensity,
+                "wind_speed": round(wind, 1),
+                "wind_gusts": round(gusts, 1),
+                "wind_direction": round(wind_dir, 0),
+                "wind_compass": self._deg_to_compass(wind_dir),
+                "wind_intensity": wind_intensity,
+                "surface_pressure": round(pressure, 1),
+                "wmo_code": code,
+                "description": desc,
+                "is_raining": is_raining,
+                "is_snowing": is_snowing,
+                "is_foggy": is_foggy,
+                "is_stormy": is_stormy,
+                "is_windy": is_windy,
+                "online": True,
+            }
 
         return {
             "temperature": 15.0,
             "apparent_temperature": 15.0,
+            "dew_point": 8.0,
+            "dew_spread": 7.0,
             "humidity": 50,
             "clouds": 0,
+            "visibility_m": 15000.0,
+            "fog_intensity": 0.0,
             "precipitation_mm": 0.0,
+            "rain_mm": 0.0,
+            "snowfall_cm": 0.0,
             "precip_intensity": 0.0,
+            "rain_intensity": 0.0,
+            "snow_intensity": 0.0,
             "wind_speed": 0.0,
+            "wind_gusts": 0.0,
+            "wind_direction": 0.0,
+            "wind_compass": "N",
             "wind_intensity": 0.0,
+            "surface_pressure": 1013.2,
             "wmo_code": 0,
             "description": "Default / Offline",
             "is_raining": False,
@@ -436,6 +546,7 @@ class AirQualityPlugin(SignalPlugin):
 
     name = "air_quality"
     description = "Local air quality, PM2.5, Sahara dust, and UV index via Open-Meteo"
+    affects = ["Warmth", "Color", "Haze/Clear Tags"]
     default_ttl = 1800
     capabilities = [
         "us_aqi",
@@ -512,7 +623,8 @@ class SpaceWeatherPlugin(SignalPlugin):
     """Fixed NOAA SWPC geomagnetic Kp-index and storm scale parser."""
 
     name = "space"
-    description = "Live geomagnetic Kp-index and NOAA G-scale solar storms"
+    description = "Live NOAA geomagnetic Kp-index and solar storms (fires when Kp >= 5)"
+    affects = ["Color", "Detail", "Contrast", "Aurora Tags"]
     default_ttl = 900
     capabilities = ["kp_index", "scale", "activity", "is_storm"]
     network = True

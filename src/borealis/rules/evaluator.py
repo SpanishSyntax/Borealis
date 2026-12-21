@@ -220,6 +220,7 @@ class RuleEvaluator:
             "weather",
             "air_quality",
             "space",
+            "calendar",
             "system",
             "theme",
             "desktop",

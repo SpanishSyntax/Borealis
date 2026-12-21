@@ -432,6 +432,7 @@ class BorealisEngine:
                     "weight": round(wt, 2),
                     "members": members,
                     "active_members": [m for m in members if m in enabled_plugins],
+                    "voted_members": [m for m in members if m in intent.active_plugins],
                 }
             )
 
@@ -522,6 +523,7 @@ class BorealisEngine:
         wth = ctx.get("weather", {})
         aqi = ctx.get("air_quality", {})
         spc = ctx.get("space", {})
+        cal = ctx.get("calendar", {})
         sys_ctx = ctx.get("system", {})
         thm = ctx.get("theme", {})
         desk = ctx.get("desktop", {})
@@ -533,63 +535,93 @@ class BorealisEngine:
         batt_str = ""
         if sys_ctx.get("battery_percent") is not None:
             ch = "Charging" if sys_ctx.get("is_charging") else "Discharging"
-            batt_str = f" | Batt: {sys_ctx.get('battery_percent')}% ({ch})"
+            batt_str = f" · Battery {sys_ctx.get('battery_percent')}% ({ch})"
 
         stress_pct = int(float(sys_ctx.get("machine_stress", 0.0) or 0.0) * 100)
         temp_str = (
-            f" | CPU: {sys_ctx.get('cpu_temp_c')}°C"
+            f" · CPU {sys_ctx.get('cpu_temp_c')}°C"
             if sys_ctx.get("cpu_temp_c") is not None
             else ""
         )
         screen_h = sys_ctx.get("today_screentime_hours", 0.0)
-        fatigue_flag = " [FATIGUED]" if sys_ctx.get("is_fatigued") else ""
+        fatigue_flag = " [EYE FATIGUE CAP]" if sys_ctx.get("is_fatigued") else ""
 
         tod = sol.get("time_of_day") or sol.get("phase", "")
-        precip_str = (
-            f" | Rain: {wth.get('precipitation_mm')}mm"
-            if float(wth.get("precipitation_mm", 0.0) or 0.0) > 0.0
+        zenith = sol.get("zenith_deg")
+        zen_str = f", zenith {zenith}°" if zenith is not None else ""
+        az = sol.get("azimuth_deg")
+        az_str = f", az {az}°" if az is not None else ""
+
+        # Rich meteorological summary
+        vis_m = float(wth.get("visibility_m", 15000.0) or 15000.0)
+        vis_str = f"{vis_m / 1000.0:.1f}km" if vis_m >= 1000.0 else f"{int(vis_m)}m"
+        dew_str = (
+            f" · Dew {wth.get('dew_point')}°C"
+            if wth.get("dew_point") is not None
             else ""
         )
-        wind_str = (
-            f" | Wind: {wth.get('wind_speed')}km/h"
-            if float(wth.get("wind_speed", 0.0) or 0.0) >= 15.0
+        precip_bits = []
+        if float(wth.get("rain_mm", 0.0) or 0.0) > 0.0:
+            precip_bits.append(f"Rain {wth.get('rain_mm')}mm")
+        if float(wth.get("snowfall_cm", 0.0) or 0.0) > 0.0:
+            precip_bits.append(f"Snow {wth.get('snowfall_cm')}cm")
+        elif not precip_bits and float(wth.get("precipitation_mm", 0.0) or 0.0) > 0.0:
+            precip_bits.append(f"Precip {wth.get('precipitation_mm')}mm")
+        precip_str = f" · {' / '.join(precip_bits)}" if precip_bits else ""
+
+        wind_spd = float(wth.get("wind_speed", 0.0) or 0.0)
+        wind_gust = float(wth.get("wind_gusts", wind_spd) or wind_spd)
+        wind_dir = str(wth.get("wind_compass", "") or "")
+        gust_str = f" (gusts {wind_gust:.0f})" if wind_gust > wind_spd + 4 else ""
+        wind_line = f"{wind_spd:.1f} km/h {wind_dir}{gust_str}".strip()
+        press_str = (
+            f" · {wth.get('surface_pressure')} hPa"
+            if wth.get("surface_pressure") is not None
             else ""
         )
 
+        cal_src = cal if cal else sys_ctx
+        wkday = str(cal_src.get("weekday", "")).capitalize()
+        season = str(cal_src.get("season", ""))
+
         lines = [
-            f"{ui.bold('Location:')}        {loc.get('city', 'Unknown')}, {loc.get('country', '')} ({loc.get('latitude')}, {loc.get('longitude')}) [{ui.dim(str(loc.get('source', '')))}]",
-            f"{ui.bold('Solar / Lunar:')}   {sol.get('elevation_deg')}° ({ui.dim(str(tod))}) {sol.get('estimated_lumens', 0)} lm | Moon: {ui.dim(str(lun.get('phase', 'n/a')))} ({int(float(lun.get('illumination', 0) or 0)*100)}%)",
-            f"{ui.bold('Weather / AQI:')}   {wth.get('temperature', 0)}°C ({ui.dim(str(wth.get('description', 'N/A')))}) | Hum: {wth.get('humidity', 0)}% | Cloud: {wth.get('clouds', 0)}%{precip_str}{wind_str} | AQI: {aqi.get('us_aqi', '-')} ({ui.dim(str(aqi.get('category', 'n/a')))})",
-            f"{ui.bold('Space Weather:')}   Kp {spc.get('kp_index', 0)} ({spc.get('scale', 'G0')} / {ui.dim(str(spc.get('activity', 'quiet')))})",
-            f"{ui.bold('System / Stress:')} {str(sys_ctx.get('weekday', '')).capitalize()} {sys_ctx.get('hour', 0)}:{int(sys_ctx.get('minute', 0)):02d} ({sys_ctx.get('season', '')}) | Stress: {stress_pct}%{temp_str} | Screen: {screen_h}h{fatigue_flag}{batt_str}",
+            f"{ui.bold('Location:')}      {loc.get('city', 'Unknown')}, {loc.get('country', '')} ({loc.get('latitude')}, {loc.get('longitude')}) [{ui.dim(str(loc.get('source', '')))}]",
+            f"{ui.bold('Sun:')}           {sol.get('elevation_deg')}° ({ui.dim(str(tod))}{zen_str}{az_str}) · {sol.get('estimated_lumens', 0)} lm",
+            f"{ui.bold('Moon:')}          {lun.get('phase', 'n/a')} ({int(float(lun.get('illumination', 0) or 0) * 100)}% illuminated)",
+            f"{ui.bold('Weather:')}       {wth.get('temperature', 0)}°C (feels {wth.get('apparent_temperature', wth.get('temperature', 0))}°C) · {wth.get('description', 'N/A')} · Clouds {wth.get('clouds', 0)}%",
+            f"{ui.bold('Atmosphere:')}    Visibility {vis_str} · Humidity {wth.get('humidity', 0)}%{dew_str}{precip_str}",
+            f"{ui.bold('Wind & Press:')}  {wind_line}{press_str}",
+            f"{ui.bold('Air & Space:')}   AQI {aqi.get('us_aqi', '-')} ({aqi.get('category', 'n/a')}) · UV {aqi.get('uv_index', 0)} · Geomagnetic Kp {spc.get('kp_index', 0)} ({spc.get('scale', 'G0')})",
+            f"{ui.bold('Calendar:')}      {wkday} {cal_src.get('hour', 0)}:{int(cal_src.get('minute', 0)):02d} · Season: {season}",
+            f"{ui.bold('Wellbeing:')}     Load {stress_pct}%{temp_str} · Screen {screen_h}h{fatigue_flag}{batt_str}",
         ]
 
         if thm and thm.get("color_scheme") in ("dark", "light"):
             sname = thm.get("scheme_name") or thm.get("source", "")
-            dyn_tag = " [dynamic]" if thm.get("is_dynamic") else ""
-            pal = " ".join(thm.get("palette", [])[:3])
+            dyn_tag = " [dynamic — palette echo off]" if thm.get("is_dynamic") else ""
+            pal = " ".join(thm.get("palette", [])[:4])
             lines.append(
-                f"{ui.bold('Theme:')}           {thm.get('color_scheme')} ({sname}{dyn_tag}) {ui.dim(pal)}"
+                f"{ui.bold('Theme:')}         {thm.get('color_scheme')} ({sname}{dyn_tag}) {ui.dim(pal)}"
             )
         if desk:
             focus_str = (
-                f" | Focus: {desk.get('focus_phase')}"
+                f" · Focus: {desk.get('focus_phase')}"
                 if desk.get("focus_active")
                 else ""
             )
             fs_str = " [FULLSCREEN]" if desk.get("is_fullscreen") else ""
             call_str = " [IN CALL]" if aud.get("in_call") else ""
             lines.append(
-                f"{ui.bold('Desktop:')}         {desk.get('compositor', '')} ws={desk.get('workspace') or '-'} app={desk.get('active_app') or '-'}{fs_str}{focus_str}{call_str}"
+                f"{ui.bold('Desktop:')}       {desk.get('compositor', '')} · workspace {desk.get('workspace') or '-'} · app {desk.get('active_app') or '-'}{fs_str}{focus_str}{call_str}"
             )
         if mus and mus.get("is_playing"):
             pal = " ".join(mus.get("palette", []))
             lines.append(
-                f"{ui.bold('Now Playing:')}     {mus.get('artist', '')} - {mus.get('title', '')} {ui.dim(pal)}"
+                f"{ui.bold('Music:')}         {mus.get('artist', '')} - {mus.get('title', '')} {ui.dim(pal)}"
             )
         if tst and tst.get("has_signal"):
             lines.append(
-                f"{ui.bold('Taste Learner:')}   {tst.get('observations', 0)} events ({tst.get('keep_events', 0)} keeps, {tst.get('pin_events', 0)} pins, {tst.get('skip_events', 0)} skips)"
+                f"{ui.bold('Taste History:')} {tst.get('observations', 0)} events ({tst.get('keep_events', 0)} keeps, {tst.get('pin_events', 0)} pins, {tst.get('skip_events', 0)} skips)"
             )
 
         state_flags = []
@@ -599,20 +631,26 @@ class BorealisEngine:
             state_flags.append(f"PINNED:{Path(data['pinned']).name}")
         flag_str = f" [{', '.join(state_flags)}]" if state_flags else ""
 
+        contrast_str = (
+            f"  Contrast {intent.get('contrast')}"
+            if intent.get("contrast") is not None
+            else ""
+        )
         lines.extend(
             [
-                f"{ui.bold('Policy / Mood:')}   {ui.magenta(str(data.get('mood')))} via {ui.cyan(str(data.get('policy')))} ({ui.dim(str(data.get('reason')))}){flag_str}",
-                f"{ui.bold('Target Vector:')}   bright={intent.get('brightness')} warmth={intent.get('warmth')} chroma={intent.get('chroma')} busy={intent.get('busyness')}",
-                f"{ui.bold('Output Target:')}   {ui.cyan(str(data.get('active_target')))} (configured: {data.get('configured_target')}) | Catalog: {data.get('indexed_wallpapers', 0)} assets",
+                "",
+                f"{ui.bold('Decision:')}      {ui.magenta(str(data.get('mood')))} ({ui.cyan(str(data.get('policy')))}) — {ui.dim(str(data.get('reason')))}{flag_str}",
+                f"{ui.bold('Target Look:')}   Bright {intent.get('brightness')}  Warm {intent.get('warmth'):+}  Color {intent.get('chroma')}  Detail {intent.get('busyness')}{contrast_str}",
+                f"{ui.bold('Output:')}        {ui.cyan(str(data.get('active_target')))} (configured: {data.get('configured_target')}) · {data.get('indexed_wallpapers', 0)} wallpapers",
             ]
         )
         if data.get("current_wallpaper"):
             lines.append(
-                f"{ui.bold('Active Wall:')}     {ui.green(str(data['current_wallpaper']))}"
+                f"{ui.bold('Active Wall:')}   {ui.green(str(data['current_wallpaper']))}"
             )
         if data.get("target_wallpaper"):
             lines.append(
-                f"{ui.bold('Next Candidate:')}  {ui.dim(str(data['target_wallpaper']))} (score={data.get('target_score')})"
+                f"{ui.bold('Top Match:')}     {ui.dim(str(data['target_wallpaper']))} (score {data.get('target_score')})"
             )
 
         ui.panel(f"BOREALIS TELEMETRY DASHBOARD | {data.get('timestamp', '')}", lines)

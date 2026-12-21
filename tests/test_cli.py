@@ -72,7 +72,7 @@ def test_cli_pick_path_tags_and_plugins(capsys, tmp_path: Path):
 
     ret4 = main(["-c", str(cfg), "--offline", "explain", "-n", "5"])
     assert ret4 == 0
-    assert "SCORING ENGINE" in capsys.readouterr().out
+    assert "TARGET PROFILE" in capsys.readouterr().out
 
 
 def test_cli_agent_mode(capsys):
@@ -133,14 +133,14 @@ wallpaper_dirs = ["{wp_dir}"]
     assert ret == 0
     assert capsys.readouterr().out.count("BOREALIS SIGNAL PLUGINS") == 1
 
-    # `borealis explain` renders groups + candidates tables ONCE with Odds and formula
+    # `borealis explain` renders groups + candidates tables ONCE with Chance and formula
     ret = main(["-c", str(cfg), "--offline", "explain", "-n", "2"])
     assert ret == 0
     exp_out = capsys.readouterr().out
-    assert exp_out.count("CRITERION GROUPS") == 1
+    assert exp_out.count("SIGNAL GROUPS") == 1
     assert exp_out.count("TOP SCORED CANDIDATES") == 1
-    assert "Odds" in exp_out
-    assert "vis" in exp_out
+    assert "Chance" in exp_out
+    assert "Visual" in exp_out
 
     # Test every playback & state CLI command
     assert main(["-c", str(cfg), "--offline", "next"]) == 0

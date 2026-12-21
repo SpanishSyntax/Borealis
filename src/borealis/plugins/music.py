@@ -29,7 +29,8 @@ class MusicPlugin(SignalPlugin):
     """Queries MPRIS playback state via playerctl and extracts album-art palette."""
 
     name = "music"
-    description = "MPRIS playback state, track metadata, and local/HTTPS album-art palette echo"
+    description = "MPRIS playback metadata and local/HTTPS album-art palette echo"
+    affects = ["Palette (Album Art)", "Detail", "Color", "Genre Tags"]
     default_ttl = 10
     capabilities = [
         "status",

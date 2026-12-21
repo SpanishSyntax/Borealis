@@ -19,7 +19,7 @@ class GroupConfig:
 DEFAULT_GROUPS: Dict[str, GroupConfig] = {
     "environment": GroupConfig(
         name="environment",
-        members=["solar", "weather", "air_quality", "space", "lunar"],
+        members=["solar", "weather", "air_quality", "space", "lunar", "calendar"],
         weight=1.0,
         arbitration="blend",
     ),
@@ -89,6 +89,8 @@ class TargetIntent:
     pause: bool = False
     allow_video: bool = True
     contributors: List[str] = field(default_factory=list)
+    active_plugins: List[str] = field(default_factory=list)
+    signal_log: List[Dict[str, Any]] = field(default_factory=list)
     bounds: Dict[str, float] = field(default_factory=dict)
 
     def to_dict(self) -> Dict[str, object]:
@@ -105,6 +107,8 @@ class TargetIntent:
             "pause": self.pause,
             "allow_video": self.allow_video,
             "contributors": list(self.contributors),
+            "active_plugins": list(self.active_plugins),
+            "signal_log": list(self.signal_log),
             "bounds": {k: round(v, 3) for k, v in self.bounds.items()},
         }
         if self.contrast is not None:
@@ -372,6 +376,52 @@ class IntentMerger:
         if contrast is not None:
             contrast = max(0.0, min(1.0, contrast))
 
+        voted_plugins: List[str] = []
+        signal_log: List[Dict[str, Any]] = []
+        for c in contributions:
+            if c.plugin and c.plugin not in voted_plugins:
+                voted_plugins.append(c.plugin)
+            gname = plugin_to_group.get(c.plugin.lower()) if c.plugin else "policy"
+            effects: List[str] = []
+            if c.brightness is not None:
+                effects.append(f"Bright {c.brightness:.2f}")
+            if c.warmth is not None:
+                effects.append(f"Warm {c.warmth:+.2f}")
+            if c.chroma is not None:
+                effects.append(f"Color {c.chroma:.2f}")
+            if c.busyness is not None:
+                effects.append(f"Detail {c.busyness:.2f}")
+            if c.contrast is not None:
+                effects.append(f"Contrast {c.contrast:.2f}")
+            if c.max_brightness is not None:
+                effects.append(f"Max Bright {c.max_brightness:.2f}")
+            if c.min_brightness is not None:
+                effects.append(f"Min Bright {c.min_brightness:.2f}")
+            if c.max_busyness is not None:
+                effects.append(f"Max Detail {c.max_busyness:.2f}")
+            if c.palette:
+                effects.append(f"Palette ({len(c.palette)} colors)")
+            if c.tags:
+                pos = [k for k, v in sorted(c.tags.items(), key=lambda kv: -kv[1]) if v > 0][:3]
+                neg = [k for k, v in sorted(c.tags.items(), key=lambda kv: kv[1]) if v < 0][:2]
+                tag_bits = [f"+{t}" for t in pos] + [f"-{t}" for t in neg]
+                if tag_bits:
+                    effects.append(" ".join(tag_bits))
+            if c.pause:
+                effects.append("Pause rotation")
+            if not c.allow_video:
+                effects.append("Disable video")
+
+            signal_log.append(
+                {
+                    "source": c.source,
+                    "plugin": c.plugin or "policy",
+                    "group": gname or "policy",
+                    "reason": c.reason or c.mood or c.source,
+                    "effects": ", ".join(effects) if effects else "—",
+                }
+            )
+
         return TargetIntent(
             mood=mood,
             policy=policy_name,
@@ -386,5 +436,7 @@ class IntentMerger:
             pause=any(c.pause for c in ordered),
             allow_video=all(c.allow_video for c in ordered),
             contributors=[c.source for c in ordered],
+            active_plugins=voted_plugins,
+            signal_log=signal_log,
             bounds=global_bounds,
         )
