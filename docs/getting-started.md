@@ -2,7 +2,7 @@
 
 ## Installation
 
-### Arch Linux / Generic Linux (pip / uv)
+### Arch Linux / Generic Linux (`uv` or `pip`)
 
 ```bash
 uv tool install git+https://github.com/SpanishSyntax/Borealis.git
@@ -10,12 +10,12 @@ uv tool install git+https://github.com/SpanishSyntax/Borealis.git
 pip install git+https://github.com/SpanishSyntax/Borealis.git
 ```
 
-Optional runtime tools detected automatically on `PATH`:
-- `caelestia` (`caelestia-cli` + Caelestia Shell) or `awww` / `swww` / `hyprctl`
-- `ffmpeg` & `ffprobe` (for 5-frame film-palette analysis of `.mp4`/`.webm` video wallpapers)
-- `playerctl` (for the `music` MPRIS plugin)
+Optional tools detected automatically if installed on your `PATH`:
+- `caelestia` (`caelestia-cli` + Caelestia Shell), `awww`, `swww`, or `hyprctl` to set wallpapers
+- `ffmpeg` and `ffprobe` to analyze `.mp4`, `.webm`, `.mkv`, and `.mov` video wallpapers
+- `playerctl` to react to playing music and album art
 
-## Nix & Home Manager Setup
+## Nix and Home Manager
 
 Add Borealis to your flake inputs:
 
@@ -26,26 +26,26 @@ inputs.borealis = {
 };
 ```
 
-Enable the Home Manager module (installs `borealis` and a zero-idle-RAM `systemd --user` timer):
+Enable the Home Manager module (installs `borealis` and a lightweight `systemd --user` timer):
 
 ```nix
 services.borealis = {
   enable = true;
-  target = "auto";      # uses Caelestia Shell if running, else awww
+  target = "auto";      # uses Caelestia Shell if running, otherwise awww
   policy = "adaptive";  # adaptive | mirror | contrary | palette
-  interval = "10m";     # systemd timer cadence
-  cooldown = 120;       # seconds before timer overrides a manual `borealis next`
+  interval = "10m";     # how often to check for a new wallpaper
+  cooldown = 120;       # seconds before the timer overrides a manual `borealis next`
 };
 ```
 
 ## Quick Start
 
 ```bash
-borealis                    # Live telemetry dashboard
-borealis plugins toggle     # Interactively enable/disable plugins (Prism UI)
-borealis policy             # Pick selection policy (adaptive/mirror/contrary/palette)
-borealis target             # Pick output target (auto/caelestia/awww/...)
-borealis explain            # Inspect target vector, bounds, and top-N scores
-borealis apply              # Smart rotation step (respects pause, pin, fullscreen, cooldown)
-borealis next               # Immediately switch to next wallpaper
+borealis                    # Open the interactive control center
+borealis plugins toggle     # Turn individual plugins on or off
+borealis policy             # Choose a mood policy (adaptive, mirror, contrary, palette)
+borealis target             # Choose your wallpaper renderer
+borealis explain            # See the target look, active signals, and top candidates
+borealis apply              # Pick and apply a wallpaper (respects pause, pin, fullscreen, cooldown)
+borealis next               # Immediately switch to the next best wallpaper
 ```

@@ -1,6 +1,6 @@
 # ==============================================================================
-# BOREALIS v0.2 - Atmospheric & Context-Aware Wallpaper Decision Engine
-# Pure CLI tool — invoke via systemd timer, cron, keybinds, or your shell.
+# BOREALIS - Context-Aware Wallpaper Engine
+# Lightweight CLI tool — invoke via systemd timer, cron, keybinds, or your shell.
 # ==============================================================================
 
 [general]
@@ -14,10 +14,10 @@ policy = "adaptive"
 # from clobbering a manual `borealis next`). Set 0 to disable.
 cooldown = 120
 
-# Default network telemetry TTL in seconds (15 minutes)
+# Default cache lifetime (seconds) for network plugins (15 minutes)
 telemetry_interval = 900
 
-# Index .mp4/.webm/.mkv/.mov with 5-frame film-palette analysis (auto-skipped on non-video targets)
+# Index .mp4/.webm/.mkv/.mov by sampling 5 frames (auto-skipped on static renderers)
 include_videos = true
 
 # Custom wallpaper directories (or pass -d on CLI)
@@ -46,7 +46,7 @@ top_k = 8
 recency_half_life = 3600
 prefer_landscape = false
 # palette = ["#1e1e2e", "#89b4fa", "#cba6f7"]
-# Optional custom AST scoring formula:
+# Optional custom math scoring formula:
 # variables: visual, tags, palette, taste, recency, weight, aspect, brightness, warmth, chroma, busyness, contrast
 # formula = "(0.50 * visual + 0.25 * tags + 0.15 * palette + 0.10 * taste + aspect) * weight - recency"
 
@@ -65,7 +65,7 @@ busyness = 0.14
 contrast = 0.11
 
 # ==============================================================================
-# CRITERION GROUPS & ARBITRATION ("blend" | "priority" | "clamp")
+# SIGNAL GROUPS & ARBITRATION ("blend" | "priority" | "clamp")
 # ==============================================================================
 [groups.environment]
 members = ["solar", "weather", "air_quality", "space", "lunar", "calendar"]

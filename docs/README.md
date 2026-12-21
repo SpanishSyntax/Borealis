@@ -1,15 +1,16 @@
-# Borealis v0.2
+# Borealis
 
 ![Borealis Banner](assets/banner.png)
 
-**Pluggable, zero-daemon atmospheric & context-aware wallpaper decision engine.**
+**A context-aware wallpaper engine that matches your desktop to the time of day, weather, theme, music, and your habits.**
 
-Borealis indexes your local wallpapers (images, animated GIFs, and videos) in perceptual **OKLab** color space (`Brightness`, `Warmth`, `Color`, `Detail`, `Contrast`), collects live environmental, appearance, desktop, audio, music, wellbeing, and history signals through 13 built-in plugins, arbitrates them through signal groups (`blend`, `priority`, `clamp`), scores candidates dynamically across active factors (`Visual`, `Tags`, `Palette`, `Taste`), and dispatches the winner to your preferred renderer (`caelestia`, `awww`, `swww`, `hyprpaper`, custom command, or state files only).
+Borealis looks at your local wallpaper collection (images, animated GIFs, and videos), checks what is happening right now — sun position, weather, dark or light theme, active apps, playing music, and which wallpapers you actually keep — and picks the best fit for the moment. It hands the winner off to your wallpaper tool (`caelestia`, `awww`, `swww`, `hyprpaper`, or any custom command) and explains its exact reasoning whenever you ask.
 
-## Why v0.2 is Zero-Daemon
+## Highlights
 
-- **0 MB idle RAM**: Borealis is a fast stateless-process CLI backed by SQLite (`catalog.db` stores visual vectors, FTS5 search, history, pause/pin state, and per-plugin HTTP TTL caches).
-- **External scheduling**: Trigger `borealis apply` from a `systemd --user` timer, `cron`, Hyprland/Niri keybinds, or a desktop shell plugin.
-- **Universal media support**: Untagged wallpapers work out of the box via OKLab analysis with dynamic active-factor renormalization — including 5-frame film color-script palettes for `.mp4`/`.webm`/`.mkv`/`.mov` and animated GIFs.
+- **Lightweight by design**: Runs on demand as a fast CLI command with no background process sitting in memory. Trigger it from a `systemd --user` timer, `cron`, keybinds, or your desktop shell.
+- **Works out of the box**: Every wallpaper is automatically measured for brightness, warmth, color richness, visual detail, contrast, and color palette — including animated GIFs and videos. Tags are completely optional.
+- **Transparent decisions**: Run `borealis explain` at any time to see the target look in plain English, every signal that voted, and why the top wallpapers won.
+- **Learns your taste**: Quietly remembers which wallpapers you keep, pin, or skip quickly so your favorites naturally rise to the top.
 
-Explore [Getting Started](getting-started.md), [Architecture](architecture.md), [Configuration](configuration.md), or [CLI Usage](usage.md).
+Explore [Getting Started](getting-started.md), [How It Works](architecture.md), [Configuration](configuration.md), or [CLI Usage](usage.md).

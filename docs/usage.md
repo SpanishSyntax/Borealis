@@ -1,64 +1,64 @@
-# CLI & Operations
+# CLI and Operations
 
-## CLI Commands
+## Commands
 
 | Command | Description |
 |---|---|
-| `borealis` | Interactive Prism Control Center (live plain-English summary, explain, catalog, tags, plugins, policy) |
-| `borealis explain [-n TOP]` | Plain-English `TARGET PROFILE`, `ACTIVE SIGNALS`, `SIGNAL GROUPS`, and `TOP SCORED CANDIDATES` |
-| `borealis status` | Live telemetry & decision dashboard (sun zenith/azimuth, visibility/dew point, rain/snowfall, wind, theme, desktop, taste) |
-| `borealis list [-n N]` | Tabular view of indexed wallpapers (`ls`, `catalog` aliases) |
-| `borealis apply [--force]` | Smart rotation step for timers/cron (respects `pause`, `pin`, fullscreen, `cooldown`) |
-| `borealis pick [--path]` | Evaluate & pick without applying (`--path` prints bare path for scripts) |
-| `borealis next [-q QUERY]` | Immediately switch to the next scored wallpaper (bypasses cooldown/pause) |
-| `borealis prev` | Revert to the previous wallpaper in SQLite history |
-| `borealis set [item] [--pin]` | Apply a specific file path, tag, mood, or FTS5 search query |
-| `borealis pause` / `resume` | Pause or resume automatic `apply` (persisted in SQLite) |
-| `borealis pin [item]` / `unpin` | Lock current or specified wallpaper until unpinned |
-| `borealis plugins [subcmd]` | `list` (shows what each plugin reads & controls) \| `toggle` \| `enable <p>` \| `disable <p>` \| `interval <p> <sec>` |
-| `borealis policy [mode]` | Inspect or pick policy (`adaptive`, `mirror`, `contrary`, `palette`) |
-| `borealis target [name]` | Inspect or pick target (`auto`, `caelestia`, `awww`, `swww`, `hyprpaper`, `command`, `none`) |
-| `borealis tag [item] [+t\|-t]` | Add/remove multi-axis tags (`--current`, `--prev`, `--clear-axis`, `--clear`, `--weight`) |
-| `borealis tags [--axes]` | List indexed tags grouped by category/axis |
-| `borealis export / import F` | Backup or restore hash-keyed tags JSON (survives file moves & OS rebuilds) |
-| `borealis search <query>` | Full-text search across catalog with OKLab brightness, warmth, and palette |
-| `borealis index [--force]` | Sync SQLite visual & 5-frame video/GIF catalog (`wallpapers.toml` edits auto-sync without `--force`) |
-| `borealis mcp` | Run Model Context Protocol (MCP) stdio server |
+| `borealis` | Interactive control center (live summary, explain view, catalog, tags, plugins, policy) |
+| `borealis explain [-n TOP]` | Plain-English breakdown of the target look, active signals, groups, and top candidates |
+| `borealis status` | Live dashboard of current sun, weather, theme, desktop, music, and taste signals |
+| `borealis list [-n N]` | Table of indexed wallpapers with scores and tags (`ls`, `catalog` aliases) |
+| `borealis apply [--force]` | Smart rotation step for timers (respects pause, pin, fullscreen, and cooldown) |
+| `borealis pick [--path]` | Pick the best wallpaper without applying it (`--path` prints only the file path) |
+| `borealis next [-q QUERY]` | Immediately switch to the next top wallpaper (ignores cooldown and pause) |
+| `borealis prev` | Go back to the previous wallpaper in your history |
+| `borealis set [item] [--pin]` | Apply a specific file path, tag, mood, or search query |
+| `borealis pause` / `resume` | Pause or resume automatic wallpaper changes |
+| `borealis pin [item]` / `unpin` | Lock the current or chosen wallpaper until you unpin it |
+| `borealis plugins [subcmd]` | `list` (what each plugin reads and controls) \| `toggle` \| `enable <p>` \| `disable <p>` \| `interval <p> <sec>` |
+| `borealis policy [mode]` | View or pick a policy (`adaptive`, `mirror`, `contrary`, `palette`) |
+| `borealis target [name]` | View or pick a renderer (`auto`, `caelestia`, `awww`, `swww`, `hyprpaper`, `command`, `none`) |
+| `borealis tag [item] [+t\|-t]` | Add or remove tags (`--current`, `--prev`, `--clear-axis`, `--clear`, `--weight`) |
+| `borealis tags [--axes]` | List all tags grouped by category |
+| `borealis export / import F` | Back up or restore your tags as JSON (survives file moves and renames) |
+| `borealis search <query>` | Search across filenames, artists, and tags |
+| `borealis index [--force]` | Refresh the wallpaper catalog (`wallpapers.toml` edits sync automatically without `--force`) |
+| `borealis mcp` | Start the Model Context Protocol (MCP) server for AI assistants |
 
-## Options Reference
+## Global Options
 
-- `-c, --config PATH`: Explicit `borealis.toml` path
-- `-d, --dir DIR`: Wallpaper directory to index (repeatable)
-- `-t, --target NAME`: Override output target
-- `-p, --policy MODE`: Override policy mode
-- `--offline`: Skip network plugins (use cached/local signals)
-- `--json` / `--toon` / `-A, --agent`: Structured machine/agent output
-- `-v, --verbose`: Debug logging
+- `-c, --config PATH`: Use a specific `borealis.toml` file
+- `-d, --dir DIR`: Add a wallpaper directory to index (can be passed multiple times)
+- `-t, --target NAME`: Override the output renderer for this run
+- `-p, --policy MODE`: Override the policy mode for this run
+- `--offline`: Skip network requests and use cached/local signals only
+- `--json` / `--toon` / `-A, --agent`: Machine-readable output for scripts or agents
+- `-v, --verbose`: Show debug logs
 
-## Explain & Diagnostics
+## Inspecting Decisions
 
-Use `borealis explain` to see the plain-English target look (`Brightness`, `Warmth`, `Color`, `Detail`, `Contrast`), live active factor weights (`Visual`, `Tags`, `Palette`, `Taste`), every signal that voted right now, and per-candidate score breakdowns:
+Run `borealis explain` whenever you want to know why Borealis chose a wallpaper. It shows the target **Brightness**, **Warmth**, **Color**, **Detail**, and **Contrast**, the active **Score Mix**, every signal that voted, and the exact breakdown for the top candidates:
 
 ```bash
 borealis explain -n 10
 borealis explain --policy contrary --json
 ```
 
-## Metadata & Multi-Axis Tags
+## Tagging and Metadata
 
-Borealis keeps folders and filenames completely separate from semantic tags:
-1. **Multi-dimensional DB annotations (`borealis tag`)**: Keyed by content hash (`axis:value`, e.g. `mood:cozy`, `weather:rain`, `time:night`, `vibe:macabre`) so tags and weights survive moving or renaming files across any nested folder layout. Export/restore anytime with `borealis export` / `borealis import`.
-2. **Per-file JSON sidecar** (`<file>.json` or `<stem>.borealis.json`): `{"tags": [...], "artist": "...", "source": "...", "weight": 1.2}` for external fetchers or curators.
-3. **Directory manifest** (`wallpapers.toml` or `manifest.toml`): Bulk metadata per directory — Borealis tracks manifest mtime and automatically refreshes tags & artists on the next run.
+Borealis keeps your folder organization separate from tags. You can tag wallpapers in three ways:
+1. **Built-in tagging (`borealis tag`)**: Stored by file content hash (`axis:value`, such as `mood:cozy`, `weather:rain`, `time:night`) so tags stay attached even if you move or rename files. Back them up anytime with `borealis export` and `borealis import`.
+2. **Per-file JSON sidecar** (`<file>.json` or `<stem>.borealis.json`): `{"tags": [...], "artist": "...", "source": "...", "weight": 1.2}`.
+3. **Folder manifest** (`wallpapers.toml` or `manifest.toml`): Define tags and artists for an entire folder in one file. Borealis automatically detects edits and updates the catalog on the next run.
 
-## Scheduling Recipes
+## Scheduling
 
 ### Systemd User Timer (Arch / NixOS / Fedora)
 
 `~/.config/systemd/user/borealis.service`:
 ```ini
 [Unit]
-Description=Borealis Atmospheric Wallpaper Apply
+Description=Borealis Wallpaper Apply
 After=graphical-session.target caelestia.service
 ConditionEnvironment=!XDG_CURRENT_DESKTOP=GNOME
 
