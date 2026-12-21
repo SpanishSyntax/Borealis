@@ -158,3 +158,155 @@ def test_plugin_name_collision_namespaces_or_replaces():
     assert "external.weather" not in rep_names
     weather_p = next(p for p in replaced if p.name == "weather")
     assert isinstance(weather_p, ExternalScriptPlugin)
+
+
+def test_theme_plugin_reads_caelestia_static_and_dynamic_schemes(tmp_path: Path):
+    from borealis.plugins import ThemePlugin
+
+    # Static theme (gruvbox) -> emits dark mode and representative palette
+    static_file = tmp_path / "scheme_static.json"
+    static_file.write_text(
+        json.dumps(
+            {
+                "name": "gruvbox",
+                "flavour": "soft",
+                "mode": "dark",
+                "colours": {
+                    "primary": "ffb878",
+                    "secondary": "e5bfa1",
+                    "background": "18120e",
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    t_static = ThemePlugin(options={"scheme_path": str(static_file)})
+    d_static = t_static.fetch({})
+    assert d_static["color_scheme"] == "dark"
+    assert d_static["is_dark"] is True
+    assert d_static["is_dynamic"] is False
+    assert "#ffb878" in d_static["palette"]
+
+    # Dynamic wallpaper-derived theme -> emits mode, skips palette to prevent feedback loop
+    dyn_file = tmp_path / "scheme_dyn.json"
+    dyn_file.write_text(
+        json.dumps(
+            {
+                "name": "dynamic",
+                "mode": "light",
+                "colours": {"primary": "112233"},
+            }
+        ),
+        encoding="utf-8",
+    )
+    t_dyn = ThemePlugin(options={"scheme_path": str(dyn_file)})
+    d_dyn = t_dyn.fetch({})
+    assert d_dyn["color_scheme"] == "light"
+    assert d_dyn["is_dynamic"] is True
+    assert d_dyn["palette"] == []
+
+
+def test_taste_plugin_learns_keeps_and_quick_skips(tmp_path: Path):
+    import time
+
+    from PIL import Image
+
+    from borealis.plugins import TastePlugin
+
+    wp_dir = tmp_path / "walls"
+    wp_dir.mkdir()
+    liked = wp_dir / "monet.png"
+    skipped = wp_dir / "hell.png"
+    Image.new("RGB", (64, 64), (180, 190, 210)).save(liked, "PNG")
+    Image.new("RGB", (64, 64), (30, 20, 15)).save(skipped, "PNG")
+
+    store = CatalogStore(db_path=tmp_path / "taste.db")
+    try:
+        store.sync([wp_dir])
+        store.update_tags(liked, add=["mood:calm"], artist="Monet")
+        store.update_tags(skipped, add=["vibe:macabre"], artist="Bosch")
+
+        now = time.time()
+        # Insert chronological history: skipped replaced after 20s, liked kept for 900s
+        cur = store._conn.cursor()
+        cur.execute(
+            "INSERT INTO history (path, mood, policy, score, shown_at) VALUES (?, ?, ?, ?, ?)",
+            (str(skipped.resolve()), "daylight", "adaptive", 0.64, now - 1000.0),
+        )
+        cur.execute(
+            "INSERT INTO history (path, mood, policy, score, shown_at) VALUES (?, ?, ?, ?, ?)",
+            (str(liked.resolve()), "daylight", "adaptive", 0.72, now - 980.0),
+        )
+        cur.execute(
+            "INSERT INTO history (path, mood, policy, score, shown_at) VALUES (?, ?, ?, ?, ?)",
+            (str(liked.resolve()), "daylight", "manual", 1.0, now - 80.0),
+        )
+        store._conn.commit()
+
+        plugin = TastePlugin(store=store, options={"min_observations": 2})
+        data = plugin.fetch({})
+        assert data["has_signal"] is True
+        assert data["skip_events"] >= 1
+        assert data["keep_events"] >= 1
+        assert data["item_affinities"][str(liked.resolve())] > 0.0
+        assert data["item_affinities"][str(skipped.resolve())] < 0.0
+        assert data["artist_affinities"]["monet"] > 0.0
+        assert data["artist_affinities"]["bosch"] < 0.0
+    finally:
+        store.close()
+
+
+def test_solar_plugin_emits_sunrise_morning_progress():
+    solar = SolarPlugin()
+    data = solar.fetch({"location": {"latitude": 52.0, "longitude": 4.35}})
+    assert data["time_of_day"] in (
+        "night",
+        "dawn",
+        "sunrise",
+        "morning",
+        "midday",
+        "afternoon",
+        "sunset",
+        "dusk",
+    )
+    assert 0.0 <= data["day_progress"] <= 1.0
+    assert isinstance(data["is_morning"], bool)
+
+
+def test_music_plugin_caches_remote_https_art_palette(tmp_path: Path, monkeypatch):
+    import io
+
+    from PIL import Image
+
+    from borealis.plugins import MusicPlugin
+
+    buf = io.BytesIO()
+    Image.new("RGB", (64, 64), (220, 120, 40)).save(buf, "PNG")
+    png_bytes = buf.getvalue()
+
+    class _DummyResp:
+        status = 200
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def read(self, n=-1):
+            return png_bytes
+
+    calls = {"n": 0}
+
+    def _fake_urlopen(req, timeout=2.5):
+        calls["n"] += 1
+        return _DummyResp()
+
+    monkeypatch.setattr("urllib.request.urlopen", _fake_urlopen)
+    plugin = MusicPlugin(options={"art_cache_dir": str(tmp_path / "art")})
+    pal1 = plugin._palette_from_art("https://example.com/cover.png")
+    pal2 = plugin._palette_from_art("https://example.com/cover.png")
+    assert len(pal1) >= 1
+    assert pal1 == pal2
+    assert calls["n"] == 1  # second call hit JSON cache
+

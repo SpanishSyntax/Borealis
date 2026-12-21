@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Dict, List, Optional, Sequence, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 
 @dataclass
@@ -23,9 +23,15 @@ DEFAULT_GROUPS: Dict[str, GroupConfig] = {
         weight=1.0,
         arbitration="blend",
     ),
+    "appearance": GroupConfig(
+        name="appearance",
+        members=["theme"],
+        weight=0.55,
+        arbitration="blend",
+    ),
     "context": GroupConfig(
         name="context",
-        members=["desktop", "music"],
+        members=["desktop", "audio", "music"],
         weight=0.85,
         arbitration="priority",
     ),
@@ -52,6 +58,7 @@ class IntentContribution:
     warmth: Optional[float] = None  # -1.0 .. +1.0
     chroma: Optional[float] = None  # 0.0 .. 1.0
     busyness: Optional[float] = None  # 0.0 .. 1.0
+    contrast: Optional[float] = None  # 0.0 .. 1.0
     # Optional hard bounds (applied via feasible-box projection)
     min_brightness: Optional[float] = None
     max_brightness: Optional[float] = None
@@ -75,15 +82,17 @@ class TargetIntent:
     warmth: float = 0.0
     chroma: float = 0.4
     busyness: float = 0.45
+    contrast: Optional[float] = None
     palette: List[str] = field(default_factory=list)
     tags: Dict[str, float] = field(default_factory=dict)
+    taste: Dict[str, Any] = field(default_factory=dict)
     pause: bool = False
     allow_video: bool = True
     contributors: List[str] = field(default_factory=list)
     bounds: Dict[str, float] = field(default_factory=dict)
 
     def to_dict(self) -> Dict[str, object]:
-        return {
+        out: Dict[str, object] = {
             "mood": self.mood,
             "policy": self.policy,
             "reason": self.reason,
@@ -98,6 +107,11 @@ class TargetIntent:
             "contributors": list(self.contributors),
             "bounds": {k: round(v, 3) for k, v in self.bounds.items()},
         }
+        if self.contrast is not None:
+            out["contrast"] = round(self.contrast, 3)
+        if self.taste.get("has_signal"):
+            out["taste_observations"] = int(self.taste.get("observations", 0))
+        return out
 
 
 class IntentMerger:
@@ -214,6 +228,7 @@ class IntentMerger:
                     or c.warmth is not None
                     or c.chroma is not None
                     or c.busyness is not None
+                    or c.contrast is not None
                     or c.tags
                     or c.palette
                 )
@@ -241,6 +256,7 @@ class IntentMerger:
                     warmth=winner.warmth,
                     chroma=winner.chroma,
                     busyness=winner.busyness,
+                    contrast=winner.contrast,
                     palette=list(winner.palette),
                     tags=dict(winner.tags),
                     pause=pause,
@@ -261,6 +277,7 @@ class IntentMerger:
                 warmth=cls._weighted_axis(ordered, "warmth", None),
                 chroma=cls._weighted_axis(ordered, "chroma", None),
                 busyness=cls._weighted_axis(ordered, "busyness", None),
+                contrast=cls._weighted_axis(ordered, "contrast", None),
                 palette=cls._merge_palette(ordered),
                 tags=cls._merge_tags(ordered),
                 pause=pause,
@@ -336,6 +353,7 @@ class IntentMerger:
         warmth = cls._weighted_axis(ordered, "warmth", 0.0)
         chroma = cls._weighted_axis(ordered, "chroma", 0.4)
         busyness = cls._weighted_axis(ordered, "busyness", 0.45)
+        contrast = cls._weighted_axis(ordered, "contrast", None)
 
         assert brightness is not None and warmth is not None
         assert chroma is not None and busyness is not None
@@ -351,6 +369,8 @@ class IntentMerger:
         busyness = max(0.0, min(global_bounds.get("max_busyness", 1.0), busyness))
         chroma = max(0.0, min(global_bounds.get("max_chroma", 1.0), chroma))
         warmth = max(-1.0, min(1.0, warmth))
+        if contrast is not None:
+            contrast = max(0.0, min(1.0, contrast))
 
         return TargetIntent(
             mood=mood,
@@ -360,6 +380,7 @@ class IntentMerger:
             warmth=warmth,
             chroma=chroma,
             busyness=busyness,
+            contrast=contrast,
             palette=cls._merge_palette(ordered),
             tags=cls._merge_tags(ordered),
             pause=any(c.pause for c in ordered),

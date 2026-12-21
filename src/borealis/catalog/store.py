@@ -45,6 +45,7 @@ class CatalogEntry:
     warmth: float
     chroma: float
     busyness: float
+    contrast: float = 0.4
     palette: List[str] = field(default_factory=list)
     tags: Set[str] = field(default_factory=set)
     weight: float = 1.0
@@ -124,6 +125,7 @@ class CatalogStore:
                 warmth REAL NOT NULL DEFAULT 0.0,
                 chroma REAL NOT NULL DEFAULT 0.35,
                 busyness REAL NOT NULL DEFAULT 0.4,
+                contrast REAL NOT NULL DEFAULT 0.4,
                 palette_json TEXT NOT NULL DEFAULT '[]',
                 tags_json TEXT NOT NULL DEFAULT '[]',
                 weight REAL NOT NULL DEFAULT 1.0,
@@ -175,6 +177,15 @@ class CatalogStore:
             );
             """
         )
+        # Idempotent migration for existing catalog.db files created before contrast was added
+        cols = {
+            row["name"]
+            for row in cur.execute("PRAGMA table_info(wallpapers)").fetchall()
+        }
+        if "contrast" not in cols:
+            cur.execute(
+                "ALTER TABLE wallpapers ADD COLUMN contrast REAL NOT NULL DEFAULT 0.4"
+            )
         self._conn.commit()
 
     def _row_to_entry(self, row: sqlite3.Row) -> CatalogEntry:
@@ -202,6 +213,7 @@ class CatalogStore:
             warmth=float(row["warmth"]),
             chroma=float(row["chroma"]),
             busyness=float(row["busyness"]),
+            contrast=float(row["contrast"]) if "contrast" in row.keys() else 0.4,
             palette=palette,
             tags=tags,
             weight=float(row["weight"]),
@@ -214,12 +226,14 @@ class CatalogStore:
             metadata=metadata,
         )
 
-    def _load_manifest(self, root_dir: Path) -> Dict[str, Dict[str, Any]]:
+    def _load_manifest(self, root_dir: Path) -> Tuple[Dict[str, Dict[str, Any]], float]:
         manifest_meta: Dict[str, Dict[str, Any]] = {}
+        manifest_mtime = 0.0
         for manifest_name in ("wallpapers.toml", "manifest.toml"):
             m_path = root_dir / manifest_name
             if m_path.is_file():
                 try:
+                    manifest_mtime = float(m_path.stat().st_mtime)
                     with open(m_path, "rb") as f:
                         data = tomllib.load(f)
                         for entry in data.get("wallpaper", []):
@@ -228,7 +242,7 @@ class CatalogStore:
                 except Exception:
                     pass
                 break
-        return manifest_meta
+        return manifest_meta, manifest_mtime
 
     def _load_sidecar(self, media_path: Path) -> Dict[str, Any]:
         """Load optional per-file JSON sidecar (<file>.json or <stem>.borealis.json)."""
@@ -306,7 +320,10 @@ class CatalogStore:
             if not root_dir.exists() or not root_dir.is_dir():
                 continue
 
-            manifest_meta = self._load_manifest(root_dir)
+            manifest_meta, manifest_mtime = self._load_manifest(root_dir)
+            mkey = f"manifest_mtime:{root_dir}"
+            prev_manifest_mtime = float(self.get_state(mkey, 0.0) or 0.0)
+            manifest_changed = manifest_mtime > 0.0 and abs(manifest_mtime - prev_manifest_mtime) > 1e-6
 
             for p in self._iter_media_files(root_dir, allowed_exts):
 
@@ -324,6 +341,7 @@ class CatalogStore:
                 prev = existing_meta.get(path_str)
                 if (
                     not force_reanalyze
+                    and not manifest_changed
                     and prev is not None
                     and abs(prev[0] - st.st_mtime) < 1e-6
                     and prev[1] == st.st_size
@@ -385,9 +403,9 @@ class CatalogStore:
                     INSERT INTO wallpapers (
                         path, content_hash, mtime, size_bytes, media_type,
                         width, height, aspect_ratio, brightness, warmth,
-                        chroma, busyness, palette_json, tags_json, weight,
+                        chroma, busyness, contrast, palette_json, tags_json, weight,
                         source, artist, metadata_json
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     ON CONFLICT(path) DO UPDATE SET
                         content_hash = excluded.content_hash,
                         mtime = excluded.mtime,
@@ -400,6 +418,7 @@ class CatalogStore:
                         warmth = excluded.warmth,
                         chroma = excluded.chroma,
                         busyness = excluded.busyness,
+                        contrast = excluded.contrast,
                         palette_json = excluded.palette_json,
                         tags_json = excluded.tags_json,
                         weight = excluded.weight,
@@ -420,6 +439,7 @@ class CatalogStore:
                         features.warmth,
                         features.chroma,
                         features.busyness,
+                        features.contrast,
                         json.dumps(features.palette),
                         json.dumps(sorted(tags)),
                         weight,
@@ -445,6 +465,9 @@ class CatalogStore:
                     added += 1
                 else:
                     updated += 1
+
+            if manifest_changed:
+                self.set_state(mkey, manifest_mtime)
 
         # Prune entries no longer present in the configured root_dirs
         stale = set(existing_meta.keys()) - seen_paths
@@ -519,6 +542,7 @@ class CatalogStore:
         clear_axes: Optional[Sequence[str]] = None,
         clear_all: bool = False,
         weight: Optional[float] = None,
+        artist: Optional[str] = None,
     ) -> Optional[CatalogEntry]:
         """Mutate multi-dimensional tags on an entry and persist by content_hash."""
         entry = self.get_entry(path)
@@ -546,6 +570,7 @@ class CatalogStore:
                 tags.add(ac)
 
         new_weight = float(weight) if weight is not None else entry.weight
+        new_artist = str(artist).strip() if artist is not None else entry.artist
         path_str = str(entry.path)
         cur = self._conn.cursor()
 
@@ -555,19 +580,20 @@ class CatalogStore:
             VALUES (?, ?, ?, ?, ?)
             ON CONFLICT(content_hash) DO UPDATE SET
                 tags_json = excluded.tags_json,
-                weight = COALESCE(excluded.weight, item_annotations.weight)
+                weight = COALESCE(excluded.weight, item_annotations.weight),
+                artist = COALESCE(excluded.artist, item_annotations.artist)
             """,
             (
                 entry.content_hash,
                 json.dumps(sorted(tags)),
                 weight,
-                entry.artist or None,
+                new_artist or None,
                 entry.source if entry.source != "local" else None,
             ),
         )
         cur.execute(
-            "UPDATE wallpapers SET tags_json = ?, weight = ? WHERE content_hash = ?",
-            (json.dumps(sorted(tags)), new_weight, entry.content_hash),
+            "UPDATE wallpapers SET tags_json = ?, weight = ?, artist = ? WHERE content_hash = ?",
+            (json.dumps(sorted(tags)), new_weight, new_artist, entry.content_hash),
         )
         # Update FTS for all paths sharing this content_hash
         for row in cur.execute(

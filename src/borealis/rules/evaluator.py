@@ -221,8 +221,11 @@ class RuleEvaluator:
             "air_quality",
             "space",
             "system",
+            "theme",
             "desktop",
+            "audio",
             "music",
+            "taste",
         ):
             env.setdefault(expected, AttrDict({}))
         return env

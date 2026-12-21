@@ -251,3 +251,106 @@ def test_external_plugin_direct_intent_emission():
     assert intent.tags.get("calm", 0.0) > 0.0
     assert intent.tags.get("dramatic", 0.0) < 0.0
     assert "external:biometrics" in intent.contributors
+
+
+def test_dynamic_active_weights_remove_untagged_ceiling(tmp_path: Path):
+    wp_dir = tmp_path / "untagged_dyn"
+    exact = _make_png(wp_dir / "exact.png", (95, 95, 95))
+
+    store = CatalogStore(db_path=":memory:")
+    store.sync([wp_dir])
+    entries = store.list_entries()
+    entry = entries[0]
+
+    # Target matches entry's OKLab values exactly, with tags present on intent but NONE on catalog
+    intent = build_target_intent(
+        {"solar": {"elevation_deg": 20.0, "is_day": True}},
+        mode="adaptive",
+    )
+    intent.brightness = entry.brightness
+    intent.warmth = entry.warmth
+    intent.chroma = entry.chroma
+    intent.busyness = entry.busyness
+    intent.contrast = entry.contrast
+
+    scorer = WallpaperScorer(
+        visual_weight=0.50,
+        tag_weight=0.25,
+        palette_weight=0.15,
+        taste_weight=0.10,
+        dynamic_weights=True,
+        temperature=0.0,
+    )
+    eff, active = scorer.resolve_active_weights(entries, intent)
+    assert active["tags"] is False
+    assert active["palette"] is False
+    assert active["taste"] is False
+    assert eff["visual"] == 1.0
+
+    ranked = scorer.rank(entries, intent)
+    assert ranked[0].entry.path == exact.resolve()
+    assert ranked[0].score > 0.95  # No artificial 0.706 cap!
+    store.close()
+
+
+def test_theme_audio_weather_wind_and_taste_scoring(tmp_path: Path):
+    wp_dir = tmp_path / "rich"
+    a = _make_png(wp_dir / "a.png", (70, 80, 90))
+    b = _make_png(wp_dir / "b.png", (70, 80, 91))
+    store = CatalogStore(db_path=":memory:")
+    store.sync([wp_dir])
+    store.update_tags(a, add=["mood:calm", "season:winter"], artist="Monet")
+    store.update_tags(b, add=["vibe:macabre", "season:summer"], artist="Bosch")
+    entries = store.list_entries()
+
+    ctx = {
+        "solar": {
+            "elevation_deg": 5.0,
+            "is_day": True,
+            "is_morning": True,
+            "time_of_day": "sunrise",
+            "day_progress": 0.05,
+        },
+        "weather": {
+            "temperature": 11.0,
+            "apparent_temperature": 9.5,
+            "clouds": 40,
+            "precipitation_mm": 0.0,
+            "wind_speed": 32.0,
+            "wind_intensity": 0.55,
+            "is_windy": True,
+            "description": "Partly cloudy",
+        },
+        "system": {"season": "winter", "is_weekend": True, "machine_stress": 0.1},
+        "theme": {"color_scheme": "dark", "is_dark": True, "is_dynamic": False, "palette": ["#46505a"]},
+        "audio": {"in_call": True, "mic_active": True},
+        "taste": {
+            "has_signal": True,
+            "observations": 5,
+            "item_affinities": {str(a.resolve()): 0.85, str(b.resolve()): -0.80},
+            "artist_affinities": {"monet": 0.7, "bosch": -0.7},
+            "tag_affinities": {},
+            "preferred_vector": {},
+        },
+    }
+    intent = build_target_intent(ctx, mode="adaptive")
+    assert intent.brightness <= 0.72  # theme dark soft ceiling
+    assert intent.busyness <= 0.40  # audio in_call clamp
+    assert intent.tags.get("winter", 0.0) > 0.0
+    assert intent.tags.get("summer", 0.0) < 0.0
+    assert intent.tags.get("macabre", 0.0) < 0.0
+    assert "#46505a" in intent.palette
+    assert intent.taste.get("has_signal") is True
+
+    scorer = WallpaperScorer(temperature=0.0)
+    eff, active = scorer.resolve_active_weights(entries, intent)
+    assert all(active.values())  # visual, tags, palette, taste ALL active!
+    assert abs(sum(eff.values()) - 1.0) < 1e-6
+
+    ranked = scorer.rank(entries, intent)
+    assert ranked[0].entry.path == a.resolve()
+    assert ranked[0].breakdown["taste"] > 0.75
+    assert ranked[1].breakdown["taste"] < 0.25
+    assert ranked[0].score - ranked[1].score > 0.30
+    store.close()
+

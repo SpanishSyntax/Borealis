@@ -151,7 +151,11 @@ class SolarPlugin(SignalPlugin):
         "sin_elevation",
         "estimated_lumens",
         "phase",
+        "time_of_day",
+        "day_progress",
         "is_day",
+        "is_morning",
+        "is_afternoon",
         "is_crepuscular",
         "solar_noon_offset_min",
     ]
@@ -220,6 +224,41 @@ class SolarPlugin(SignalPlugin):
             phase = "high_day"
 
         is_day = elevation_deg > 0.0
+        solar_noon_offset_min = true_solar_min - 720.0
+        is_morning = solar_noon_offset_min < 0.0
+        is_afternoon = not is_morning
+
+        # Analytical day progress in [0.0 (sunrise), 0.5 (noon), 1.0 (sunset)]
+        cos_h0 = -math.tan(lat_rad) * math.tan(declination)
+        if cos_h0 <= -1.0:
+            # Midnight sun
+            half_day_min = 720.0
+        elif cos_h0 >= 1.0:
+            # Polar night
+            half_day_min = 0.0
+        else:
+            half_day_min = math.degrees(math.acos(cos_h0)) * 4.0
+
+        if half_day_min > 1.0 and is_day:
+            day_progress = max(
+                0.0, min(1.0, (solar_noon_offset_min + half_day_min) / (2.0 * half_day_min))
+            )
+        else:
+            day_progress = 0.0 if is_morning else 1.0
+
+        if elevation_deg < -12.0:
+            time_of_day = "night"
+        elif elevation_deg < -2.0:
+            time_of_day = "dawn" if is_morning else "dusk"
+        elif elevation_deg <= 8.0:
+            time_of_day = "sunrise" if is_morning else "sunset"
+        elif day_progress < 0.35:
+            time_of_day = "morning"
+        elif day_progress <= 0.68:
+            time_of_day = "midday"
+        else:
+            time_of_day = "afternoon"
+
         weather = context.get("weather", {})
         cloud_percent = float(weather.get("clouds", 0.0))
 
@@ -236,9 +275,13 @@ class SolarPlugin(SignalPlugin):
             "elevation_deg": round(elevation_deg, 2),
             "estimated_lumens": round(estimated_lumens, 1),
             "phase": phase,
+            "time_of_day": time_of_day,
+            "day_progress": round(day_progress, 3),
             "is_day": is_day,
+            "is_morning": is_morning,
+            "is_afternoon": is_afternoon,
             "is_crepuscular": (-4.0 <= elevation_deg <= 8.0),
-            "solar_noon_offset_min": round(true_solar_min - 720.0, 1),
+            "solar_noon_offset_min": round(solar_noon_offset_min, 1),
         }
 
 
@@ -300,13 +343,16 @@ class WeatherPlugin(SignalPlugin):
         "humidity",
         "clouds",
         "precipitation_mm",
+        "precip_intensity",
         "wind_speed",
+        "wind_intensity",
         "wmo_code",
         "description",
         "is_raining",
         "is_snowing",
         "is_foggy",
         "is_stormy",
+        "is_windy",
     ]
     network = True
 
@@ -340,6 +386,9 @@ class WeatherPlugin(SignalPlugin):
                 is_snowing = code in {71, 73, 75, 77, 85, 86}
                 is_foggy = code in {45, 48}
                 is_stormy = code in {95, 96, 99} or wind >= 50.0
+                is_windy = wind >= 25.0
+                precip_intensity = round(max(0.0, min(1.0, precip / 8.0)), 3)
+                wind_intensity = round(max(0.0, min(1.0, (wind - 10.0) / 40.0)), 3)
 
                 return {
                     "temperature": round(temp, 1),
@@ -347,13 +396,16 @@ class WeatherPlugin(SignalPlugin):
                     "humidity": humidity,
                     "clouds": clouds,
                     "precipitation_mm": round(precip, 2),
+                    "precip_intensity": precip_intensity,
                     "wind_speed": round(wind, 1),
+                    "wind_intensity": wind_intensity,
                     "wmo_code": code,
                     "description": desc,
                     "is_raining": is_raining,
                     "is_snowing": is_snowing,
                     "is_foggy": is_foggy,
                     "is_stormy": is_stormy,
+                    "is_windy": is_windy,
                     "online": True,
                 }
         except Exception:
@@ -365,13 +417,16 @@ class WeatherPlugin(SignalPlugin):
             "humidity": 50,
             "clouds": 0,
             "precipitation_mm": 0.0,
+            "precip_intensity": 0.0,
             "wind_speed": 0.0,
+            "wind_intensity": 0.0,
             "wmo_code": 0,
             "description": "Default / Offline",
             "is_raining": False,
             "is_snowing": False,
             "is_foggy": False,
             "is_stormy": False,
+            "is_windy": False,
             "online": False,
         }
 

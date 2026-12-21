@@ -49,6 +49,7 @@ class ImageFeatures:
     warmth: float = 0.0  # -1.0 (cool blue/cyan) .. +1.0 (warm amber/red)
     chroma: float = 0.35  # 0.0 (monochrome/muted) .. 1.0 (highly vivid)
     busyness: float = 0.4  # 0.0 (minimalist/flat) .. 1.0 (high edge density)
+    contrast: float = 0.4  # 0.0 (flat luminance) .. 1.0 (high chiaroscuro contrast)
     palette: List[str] = field(default_factory=list)
 
 
@@ -139,14 +140,14 @@ def extract_palette(img: "Image.Image", count: int = 5) -> List[str]:
         return []
 
 
-def _analyze_rgb_thumbnail(thumb: "Image.Image") -> Tuple[float, float, float, float]:
-    """Compute (brightness, warmth, chroma, busyness) for a single 48x48 RGB thumbnail."""
+def _analyze_rgb_thumbnail(thumb: "Image.Image") -> Tuple[float, float, float, float, float]:
+    """Compute (brightness, warmth, chroma, busyness, contrast) for an RGB thumbnail."""
     if hasattr(thumb, "get_flattened_data"):
         pixels = list(thumb.get_flattened_data())
     else:
         pixels = list(thumb.getdata())
     if not pixels:
-        return (0.5, 0.0, 0.35, 0.4)
+        return (0.5, 0.0, 0.35, 0.4, 0.4)
 
     l_vals: List[float] = []
     warm_sum = 0.0
@@ -163,6 +164,10 @@ def _analyze_rgb_thumbnail(thumb: "Image.Image") -> Tuple[float, float, float, f
     mean_chroma = max(0.0, min(1.0, (chroma_sum / n) / 0.22))
     mean_warmth = max(-1.0, min(1.0, (warm_sum / n) / 0.12))
 
+    # OKLab luminance standard deviation -> normalized perceptual contrast / chiaroscuro
+    var_l = sum((lv - mean_l) ** 2 for lv in l_vals) / n
+    contrast = max(0.0, min(1.0, math.sqrt(var_l) / 0.28))
+
     grad_sum = 0.0
     w_t, h_t = thumb.size
     for y in range(h_t - 1):
@@ -172,9 +177,9 @@ def _analyze_rgb_thumbnail(thumb: "Image.Image") -> Tuple[float, float, float, f
             c = l_vals[row_off + x]
             grad_sum += abs(c - l_vals[row_off + x + 1]) + abs(c - l_vals[next_off + x])
     mean_grad = grad_sum / max(1, (w_t - 1) * (h_t - 1) * 2)
-    busyness = max(0.0, min(1.0, mean_grad / 0.16))
+    busyness = max(0.0, min(1.0, mean_grad / 0.14))
 
-    return (mean_l, mean_warmth, mean_chroma, busyness)
+    return (mean_l, mean_warmth, mean_chroma, busyness, contrast)
 
 
 def _merge_frame_thumbnails(
@@ -196,6 +201,7 @@ def _merge_frame_thumbnails(
     avg_warmth = sum(m[1] for m in metrics) / count
     avg_chroma = sum(m[2] for m in metrics) / count
     avg_busy = sum(m[3] for m in metrics) / count
+    avg_contrast = sum(m[4] for m in metrics) / count
 
     # Stitch all sampled frames into a filmstrip for classic movie-palette quantization
     if len(thumbs) == 1:
@@ -216,6 +222,7 @@ def _merge_frame_thumbnails(
         warmth=round(avg_warmth, 4),
         chroma=round(avg_chroma, 4),
         busyness=round(avg_busy, 4),
+        contrast=round(avg_contrast, 4),
         palette=palette,
     )
 
@@ -387,7 +394,7 @@ def analyze_media(path: Path) -> ImageFeatures:
             except Exception:
                 pass
 
-            thumb = img.convert("RGB").resize((48, 48), Image.Resampling.BILINEAR)
+            thumb = img.convert("RGB").resize((96, 96), Image.Resampling.BILINEAR)
             return _merge_frame_thumbnails(
                 [thumb], media_type="image", width=width, height=height
             )

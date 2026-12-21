@@ -39,23 +39,30 @@ mode = "adaptive"
 pause_on_fullscreen = true
 music_palette_echo = true
 music_weight = 0.35
-visual_weight = 0.60
-tag_weight = 0.25
-palette_weight = 0.15
+dynamic_weights = true
+visual_sharpness = 1.8
 temperature = 0.12
 top_k = 8
 recency_half_life = 3600
 prefer_landscape = false
 # palette = ["#1e1e2e", "#89b4fa", "#cba6f7"]
 # Optional custom AST scoring formula:
-# variables: visual, tags, palette, recency, weight, aspect, brightness, warmth, chroma, busyness
-# formula = "(0.60 * visual + 0.25 * tags + 0.15 * palette + aspect) * weight - recency"
+# variables: visual, tags, palette, taste, recency, weight, aspect, brightness, warmth, chroma, busyness, contrast
+# formula = "(0.50 * visual + 0.25 * tags + 0.15 * palette + 0.10 * taste + aspect) * weight - recency"
+
+# Relative weights across active factors (inactive factors drop out and active weights renormalize to 1.0)
+[policy.factors]
+visual = 0.50
+tags = 0.25
+palette = 0.15
+taste = 0.10
 
 [policy.axes]
-brightness = 0.38
-warmth = 0.28
-chroma = 0.18
-busyness = 0.16
+brightness = 0.34
+warmth = 0.25
+chroma = 0.16
+busyness = 0.14
+contrast = 0.11
 
 # ==============================================================================
 # CRITERION GROUPS & ARBITRATION ("blend" | "priority" | "clamp")
@@ -65,8 +72,13 @@ members = ["solar", "weather", "air_quality", "space", "lunar"]
 weight = 1.0
 arbitration = "blend"
 
+[groups.appearance]
+members = ["theme"]
+weight = 0.55
+arbitration = "blend"
+
 [groups.context]
-members = ["desktop", "music"]
+members = ["desktop", "audio", "music"]
 weight = 0.85
 arbitration = "priority"
 
@@ -107,13 +119,30 @@ enabled = true
 interval = 15
 fatigue_hours = 4.0
 
+[plugins.theme]
+enabled = true
+interval = 15
+palette_echo = true
+
 [plugins.desktop]
 enabled = true
 interval = 5
 
+[plugins.audio]
+enabled = true
+interval = 10
+
 [plugins.music]
 enabled = true
 interval = 10
+cache_remote_art = true
+
+[plugins.taste]
+enabled = true
+interval = 60
+keep_seconds = 420
+skip_seconds = 90
+half_life_days = 14
 
 # Example external JSON-stdout plugin:
 # [[plugins.external]]

@@ -63,24 +63,30 @@ class BorealisEngine:
             include_videos=config.include_videos,
         )
 
-        # 2. Signal Plugin Bus (per-plugin persistent TTLs)
+        # 2. Signal Plugin Bus (per-plugin persistent TTLs + DB store for TastePlugin)
         plugins = build_plugins(
             plugin_configs=config.plugin_configs,
             external_configs=config.external_plugins,
             manual_lat=config.manual_lat,
             manual_lon=config.manual_lon,
             default_telemetry_ttl=config.telemetry_interval,
+            store=self.catalog,
         )
         self.bus = SignalBus(plugins=plugins, store=self.catalog)
 
-        # 3. Multi-factor Scorer (configurable OKLab axes & optional custom AST formula)
+        # 3. Dynamic Multi-factor Scorer (configurable OKLab axes, sharpness & optional AST formula)
         pol = config.policy_config
+        raw_factors = pol.get("factors")
+        factors: Dict[str, Any] = raw_factors if isinstance(raw_factors, dict) else {}
         self.scorer = WallpaperScorer(
-            visual_weight=float(pol.get("visual_weight", 0.60)),
-            tag_weight=float(pol.get("tag_weight", 0.25)),
-            palette_weight=float(pol.get("palette_weight", 0.15)),
+            visual_weight=float(factors.get("visual", pol.get("visual_weight", 0.50))),
+            tag_weight=float(factors.get("tags", pol.get("tag_weight", 0.25))),
+            palette_weight=float(factors.get("palette", pol.get("palette_weight", 0.15))),
+            taste_weight=float(factors.get("taste", pol.get("taste_weight", 0.10))),
             axis_weights=pol.get("axes") if isinstance(pol.get("axes"), dict) else None,
             formula=pol.get("formula"),
+            dynamic_weights=bool(pol.get("dynamic_weights", True)),
+            visual_sharpness=float(pol.get("visual_sharpness", 1.8)),
             recency_half_life_sec=float(pol.get("recency_half_life", 3600.0)),
             temperature=float(pol.get("temperature", 0.12)),
             top_k=int(pol.get("top_k", 8)),
@@ -403,6 +409,8 @@ class BorealisEngine:
             else self.catalog.list_entries()
         )
         ranked = self.scorer.rank(entries, intent, exclude_path=self.current_path)
+        eligible = self.scorer._filter_entries(entries, intent, exclude_path=self.current_path)
+        eff_weights, active_factors = self.scorer.resolve_active_weights(eligible, intent)
         probs = self.scorer.sampling_probabilities(ranked)
 
         raw_groups = self.config.groups if self.config.groups is not None else DEFAULT_GROUPS
@@ -431,12 +439,17 @@ class BorealisEngine:
             "status": "ok",
             "policy": intent.policy,
             "formula": self.scorer.formula or "default",
-            "formula_display": self.scorer.formula_display(),
+            "formula_display": self.scorer.formula_display(eff_weights),
+            "dynamic_weights": self.scorer.dynamic_weights,
+            "visual_sharpness": round(self.scorer.visual_sharpness, 2),
             "weights": {
                 "visual": round(self.scorer.visual_weight, 3),
                 "tags": round(self.scorer.tag_weight, 3),
                 "palette": round(self.scorer.palette_weight, 3),
+                "taste": round(self.scorer.taste_weight, 3),
             },
+            "effective_weights": {k: round(v, 3) for k, v in eff_weights.items()},
+            "active_factors": active_factors,
             "sampling": {
                 "top_k": self.scorer.top_k,
                 "temperature": self.scorer.temperature,
@@ -459,6 +472,7 @@ class BorealisEngine:
                         "warmth": c.entry.warmth,
                         "chroma": c.entry.chroma,
                         "busyness": c.entry.busyness,
+                        "contrast": c.entry.contrast,
                     },
                     "palette": c.entry.palette[:3],
                 }
@@ -509,8 +523,11 @@ class BorealisEngine:
         aqi = ctx.get("air_quality", {})
         spc = ctx.get("space", {})
         sys_ctx = ctx.get("system", {})
+        thm = ctx.get("theme", {})
         desk = ctx.get("desktop", {})
+        aud = ctx.get("audio", {})
         mus = ctx.get("music", {})
+        tst = ctx.get("taste", {})
         intent = data.get("intent", {})
 
         batt_str = ""
@@ -527,14 +544,33 @@ class BorealisEngine:
         screen_h = sys_ctx.get("today_screentime_hours", 0.0)
         fatigue_flag = " [FATIGUED]" if sys_ctx.get("is_fatigued") else ""
 
+        tod = sol.get("time_of_day") or sol.get("phase", "")
+        precip_str = (
+            f" | Rain: {wth.get('precipitation_mm')}mm"
+            if float(wth.get("precipitation_mm", 0.0) or 0.0) > 0.0
+            else ""
+        )
+        wind_str = (
+            f" | Wind: {wth.get('wind_speed')}km/h"
+            if float(wth.get("wind_speed", 0.0) or 0.0) >= 15.0
+            else ""
+        )
+
         lines = [
             f"{ui.bold('Location:')}        {loc.get('city', 'Unknown')}, {loc.get('country', '')} ({loc.get('latitude')}, {loc.get('longitude')}) [{ui.dim(str(loc.get('source', '')))}]",
-            f"{ui.bold('Solar / Lunar:')}   {sol.get('elevation_deg')}° ({ui.dim(str(sol.get('phase', '')))}) {sol.get('estimated_lumens', 0)} lm | Moon: {ui.dim(str(lun.get('phase', 'n/a')))} ({int(float(lun.get('illumination', 0) or 0)*100)}%)",
-            f"{ui.bold('Weather / AQI:')}   {wth.get('temperature', 0)}°C ({ui.dim(str(wth.get('description', 'N/A')))}) | Hum: {wth.get('humidity', 0)}% | Cloud: {wth.get('clouds', 0)}% | AQI: {aqi.get('us_aqi', '-')} ({ui.dim(str(aqi.get('category', 'n/a')))})",
+            f"{ui.bold('Solar / Lunar:')}   {sol.get('elevation_deg')}° ({ui.dim(str(tod))}) {sol.get('estimated_lumens', 0)} lm | Moon: {ui.dim(str(lun.get('phase', 'n/a')))} ({int(float(lun.get('illumination', 0) or 0)*100)}%)",
+            f"{ui.bold('Weather / AQI:')}   {wth.get('temperature', 0)}°C ({ui.dim(str(wth.get('description', 'N/A')))}) | Hum: {wth.get('humidity', 0)}% | Cloud: {wth.get('clouds', 0)}%{precip_str}{wind_str} | AQI: {aqi.get('us_aqi', '-')} ({ui.dim(str(aqi.get('category', 'n/a')))})",
             f"{ui.bold('Space Weather:')}   Kp {spc.get('kp_index', 0)} ({spc.get('scale', 'G0')} / {ui.dim(str(spc.get('activity', 'quiet')))})",
             f"{ui.bold('System / Stress:')} {str(sys_ctx.get('weekday', '')).capitalize()} {sys_ctx.get('hour', 0)}:{int(sys_ctx.get('minute', 0)):02d} ({sys_ctx.get('season', '')}) | Stress: {stress_pct}%{temp_str} | Screen: {screen_h}h{fatigue_flag}{batt_str}",
         ]
 
+        if thm and thm.get("color_scheme") in ("dark", "light"):
+            sname = thm.get("scheme_name") or thm.get("source", "")
+            dyn_tag = " [dynamic]" if thm.get("is_dynamic") else ""
+            pal = " ".join(thm.get("palette", [])[:3])
+            lines.append(
+                f"{ui.bold('Theme:')}           {thm.get('color_scheme')} ({sname}{dyn_tag}) {ui.dim(pal)}"
+            )
         if desk:
             focus_str = (
                 f" | Focus: {desk.get('focus_phase')}"
@@ -542,13 +578,18 @@ class BorealisEngine:
                 else ""
             )
             fs_str = " [FULLSCREEN]" if desk.get("is_fullscreen") else ""
+            call_str = " [IN CALL]" if aud.get("in_call") else ""
             lines.append(
-                f"{ui.bold('Desktop:')}         {desk.get('compositor', '')} ws={desk.get('workspace') or '-'} app={desk.get('active_app') or '-'}{fs_str}{focus_str}"
+                f"{ui.bold('Desktop:')}         {desk.get('compositor', '')} ws={desk.get('workspace') or '-'} app={desk.get('active_app') or '-'}{fs_str}{focus_str}{call_str}"
             )
         if mus and mus.get("is_playing"):
             pal = " ".join(mus.get("palette", []))
             lines.append(
                 f"{ui.bold('Now Playing:')}     {mus.get('artist', '')} - {mus.get('title', '')} {ui.dim(pal)}"
+            )
+        if tst and tst.get("has_signal"):
+            lines.append(
+                f"{ui.bold('Taste Learner:')}   {tst.get('observations', 0)} events ({tst.get('keep_events', 0)} keeps, {tst.get('pin_events', 0)} pins, {tst.get('skip_events', 0)} skips)"
             )
 
         state_flags = []

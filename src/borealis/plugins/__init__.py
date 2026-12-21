@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 import logging
-from typing import Any, Dict, List, Optional, Set, Type
+from typing import TYPE_CHECKING, Any, Dict, List, Optional, Set, Type
 
+from borealis.plugins.audio import AudioContextPlugin
 from borealis.plugins.base import SignalBus, SignalPlugin
 from borealis.plugins.desktop import DesktopContextPlugin
 from borealis.plugins.environmental import (
@@ -18,10 +19,15 @@ from borealis.plugins.environmental import (
 from borealis.plugins.external import ExternalScriptPlugin
 from borealis.plugins.music import MusicPlugin
 from borealis.plugins.system import SystemPlugin
+from borealis.plugins.taste import TastePlugin
+from borealis.plugins.theme import ThemePlugin
+
+if TYPE_CHECKING:
+    from borealis.catalog.store import CatalogStore
 
 logger = logging.getLogger("borealis.plugins")
 
-# Execution order matters: location -> weather/air_quality/space -> solar/lunar -> system -> desktop -> music
+# Execution order matters: location -> weather/air_quality/space -> solar/lunar -> system -> theme -> desktop/audio/music -> taste
 BUILTIN_PLUGINS: List[Type[SignalPlugin]] = [
     LocationPlugin,
     WeatherPlugin,
@@ -30,8 +36,11 @@ BUILTIN_PLUGINS: List[Type[SignalPlugin]] = [
     SolarPlugin,
     LunarPlugin,
     SystemPlugin,
+    ThemePlugin,
     DesktopContextPlugin,
+    AudioContextPlugin,
     MusicPlugin,
+    TastePlugin,
 ]
 
 
@@ -41,6 +50,7 @@ def build_plugins(
     manual_lat: Optional[float] = None,
     manual_lon: Optional[float] = None,
     default_telemetry_ttl: int = 900,
+    store: Optional["CatalogStore"] = None,
 ) -> List[SignalPlugin]:
     """Instantiate built-in and external signal plugins with collision protection."""
     plugin_configs = plugin_configs or {}
@@ -60,6 +70,13 @@ def build_plugins(
             inst: SignalPlugin = LocationPlugin(
                 manual_lat=manual_lat,
                 manual_lon=manual_lon,
+                ttl=ttl,
+                enabled=enabled,
+                options=pcfg,
+            )
+        elif cls is TastePlugin:
+            inst = TastePlugin(
+                store=store,
                 ttl=ttl,
                 enabled=enabled,
                 options=pcfg,
@@ -130,8 +147,11 @@ __all__ = [
     "AirQualityPlugin",
     "SpaceWeatherPlugin",
     "SystemPlugin",
+    "ThemePlugin",
     "DesktopContextPlugin",
+    "AudioContextPlugin",
     "MusicPlugin",
+    "TastePlugin",
     "ExternalScriptPlugin",
     "BUILTIN_PLUGINS",
     "build_plugins",

@@ -189,19 +189,22 @@ def display_explain(data: Dict[str, Any]) -> None:
     tags = intent.get("tags", {})
 
     axes_str = (
-        f"L:{axes.get('brightness', 0.38):.2f}  "
-        f"W:{axes.get('warmth', 0.28):.2f}  "
-        f"C:{axes.get('chroma', 0.18):.2f}  "
-        f"B:{axes.get('busyness', 0.16):.2f}"
+        f"L:{axes.get('brightness', 0.34):.2f}  "
+        f"W:{axes.get('warmth', 0.25):.2f}  "
+        f"C:{axes.get('chroma', 0.16):.2f}  "
+        f"B:{axes.get('busyness', 0.14):.2f}  "
+        f"K:{axes.get('contrast', 0.11):.2f}"
     )
     formula_str = str(data.get("formula_display") or data.get("formula") or "default")
+    sharpness = data.get("visual_sharpness", 1.8)
     top_k = sampling.get("top_k", 8)
     temp = sampling.get("temperature", 0.12)
 
+    target_k = f"  K={intent['contrast']}" if intent.get("contrast") is not None else ""
     lines = [
         f"{ui.bold('Mood:')}      {ui.magenta(str(intent['mood']))} via {ui.cyan(str(data['policy']))}  {ui.dim(str(intent['reason']))}",
-        f"{ui.bold('Target:')}    L={intent['brightness']}  W={intent['warmth']:+}  C={intent['chroma']}  B={intent['busyness']}",
-        f"{ui.bold('Formula:')}   {ui.cyan(formula_str)}",
+        f"{ui.bold('Target:')}    L={intent['brightness']}  W={intent['warmth']:+}  C={intent['chroma']}  B={intent['busyness']}{target_k}",
+        f"{ui.bold('Formula:')}   {ui.cyan(formula_str)}  {ui.dim(f'(γ={sharpness})')}",
         f"{ui.bold('OKLab:')}     {ui.dim(axes_str)}  |  {ui.bold('Softmax:')} top {top_k}, T={temp}",
     ]
     if bounds:
@@ -255,20 +258,21 @@ def display_explain(data: Dict[str, Any]) -> None:
                     f"{bd['visual']:.2f}",
                     f"{bd['tags']:+.2f}",
                     f"{bd['palette']:.2f}",
+                    f"{bd.get('taste', 0.5):.2f}",
                     f"-{bd['recency_penalty']:.2f}",
                     item["name"],
                 ]
             )
         if hasattr(ui, "table"):
             ui.table(
-                headers=["#", "Odds", "Score", "Vis", "Tag", "Pal", "Rec", "Wallpaper"],
+                headers=["#", "Odds", "Score", "Vis", "Tag", "Pal", "Tst", "Rec", "Wallpaper"],
                 rows=rows,
-                alignments=["right", "right", "right", "right", "right", "right", "right", "left"],
+                alignments=["right", "right", "right", "right", "right", "right", "right", "right", "left"],
                 title="TOP SCORED CANDIDATES",
             )
         else:
             for r in rows:
-                print(f"{r[0]:<3} {r[1]:>4} {r[2]}  {r[3]}  {r[4]}  {r[5]}  {r[6]}  {r[7]}")
+                print(f"{r[0]:<3} {r[1]:>4} {r[2]}  {r[3]}  {r[4]}  {r[5]}  {r[6]}  {r[7]}  {r[8]}")
 
 
 def _render_item_card(entry: CatalogEntry, is_current: bool, is_pinned: bool) -> None:
@@ -286,7 +290,7 @@ def _render_item_card(entry: CatalogEntry, is_current: bool, is_pinned: bool) ->
     lines = [
         f"{ui.bold('File:')}     {ui.bold_cyan(entry.path.name)}{badge_str}",
         f"{ui.bold('Media:')}    {entry.media_type} ({dim_str})  ·  weight ×{entry.weight:.2f}{shown_str}",
-        f"{ui.bold('OKLab:')}    L={entry.brightness:.2f}  W={entry.warmth:+.2f}  C={entry.chroma:.2f}  B={entry.busyness:.2f}",
+        f"{ui.bold('OKLab:')}    L={entry.brightness:.2f}  W={entry.warmth:+.2f}  C={entry.chroma:.2f}  B={entry.busyness:.2f}  K={entry.contrast:.2f}",
         f"{ui.bold('Palette:')}  {ui.dim(pal_str)}",
     ]
 
