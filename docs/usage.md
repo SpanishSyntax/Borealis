@@ -4,8 +4,9 @@
 
 | Command | Description |
 |---|---|
-| `borealis` | Interactive Prism Control Center (browse DB table/searchbox, edit tags, toggle plugins/policy/target) |
-| `borealis status` | Live telemetry & scoring dashboard |
+| `borealis` | Interactive Prism Control Center (live plain-English summary, explain, catalog, tags, plugins, policy) |
+| `borealis explain [-n TOP]` | Plain-English `TARGET PROFILE`, `ACTIVE SIGNALS`, `SIGNAL GROUPS`, and `TOP SCORED CANDIDATES` |
+| `borealis status` | Live telemetry & decision dashboard (sun zenith/azimuth, visibility/dew point, rain/snowfall, wind, theme, desktop, taste) |
 | `borealis list [-n N]` | Tabular view of indexed wallpapers (`ls`, `catalog` aliases) |
 | `borealis apply [--force]` | Smart rotation step for timers/cron (respects `pause`, `pin`, fullscreen, `cooldown`) |
 | `borealis pick [--path]` | Evaluate & pick without applying (`--path` prints bare path for scripts) |
@@ -14,15 +15,14 @@
 | `borealis set [item] [--pin]` | Apply a specific file path, tag, mood, or FTS5 search query |
 | `borealis pause` / `resume` | Pause or resume automatic `apply` (persisted in SQLite) |
 | `borealis pin [item]` / `unpin` | Lock current or specified wallpaper until unpinned |
-| `borealis plugins [subcmd]` | `list` \| `toggle` (Prism UI) \| `enable <p>` \| `disable <p>` \| `interval <p> <sec>` (alias: `plugin`) |
+| `borealis plugins [subcmd]` | `list` (shows what each plugin reads & controls) \| `toggle` \| `enable <p>` \| `disable <p>` \| `interval <p> <sec>` |
 | `borealis policy [mode]` | Inspect or pick policy (`adaptive`, `mirror`, `contrary`, `palette`) |
 | `borealis target [name]` | Inspect or pick target (`auto`, `caelestia`, `awww`, `swww`, `hyprpaper`, `command`, `none`) |
-| `borealis explain [-n TOP]` | Inspect merged target vector, clamp bounds, signed tags, and top-N score breakdowns |
 | `borealis tag [item] [+t\|-t]` | Add/remove multi-axis tags (`--current`, `--prev`, `--clear-axis`, `--clear`, `--weight`) |
 | `borealis tags [--axes]` | List indexed tags grouped by category/axis |
 | `borealis export / import F` | Backup or restore hash-keyed tags JSON (survives file moves & OS rebuilds) |
 | `borealis search <query>` | Full-text search across catalog with OKLab brightness, warmth, and palette |
-| `borealis index [--force]` | Sync SQLite visual & 5-frame video/GIF catalog |
+| `borealis index [--force]` | Sync SQLite visual & 5-frame video/GIF catalog (`wallpapers.toml` edits auto-sync without `--force`) |
 | `borealis mcp` | Run Model Context Protocol (MCP) stdio server |
 
 ## Options Reference
@@ -32,12 +32,12 @@
 - `-t, --target NAME`: Override output target
 - `-p, --policy MODE`: Override policy mode
 - `--offline`: Skip network plugins (use cached/local signals)
-- `--json` / `-A, --agent`: Structured machine/agent output
+- `--json` / `--toon` / `-A, --agent`: Structured machine/agent output
 - `-v, --verbose`: Debug logging
 
 ## Explain & Diagnostics
 
-Use `borealis explain` when tuning `[groups.*]`, `[policy.axes]`, or `[policy] formula`:
+Use `borealis explain` to see the plain-English target look (`Brightness`, `Warmth`, `Color`, `Detail`, `Contrast`), live active factor weights (`Visual`, `Tags`, `Palette`, `Taste`), every signal that voted right now, and per-candidate score breakdowns:
 
 ```bash
 borealis explain -n 10
@@ -47,9 +47,9 @@ borealis explain --policy contrary --json
 ## Metadata & Multi-Axis Tags
 
 Borealis keeps folders and filenames completely separate from semantic tags:
-1. **Multi-dimensional DB annotations (`borealis tag`)**: Keyed by content hash (`axis:value`, e.g. `mood:cozy`, `weather:rain`, `time:night`) so tags and weights survive moving or renaming files across any nested folder layout. Export/restore anytime with `borealis export` / `borealis import`.
+1. **Multi-dimensional DB annotations (`borealis tag`)**: Keyed by content hash (`axis:value`, e.g. `mood:cozy`, `weather:rain`, `time:night`, `vibe:macabre`) so tags and weights survive moving or renaming files across any nested folder layout. Export/restore anytime with `borealis export` / `borealis import`.
 2. **Per-file JSON sidecar** (`<file>.json` or `<stem>.borealis.json`): `{"tags": [...], "artist": "...", "source": "...", "weight": 1.2}` for external fetchers or curators.
-3. **Directory manifest** (`wallpapers.toml` or `manifest.toml`): Optional bulk metadata per directory.
+3. **Directory manifest** (`wallpapers.toml` or `manifest.toml`): Bulk metadata per directory — Borealis tracks manifest mtime and automatically refreshes tags & artists on the next run.
 
 ## Scheduling Recipes
 
