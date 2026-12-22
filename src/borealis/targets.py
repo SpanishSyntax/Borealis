@@ -161,9 +161,10 @@ class TargetDispatcher:
             return None
 
         if target == "caelestia":
-            cmd = ["caelestia", "wallpaper", "-f", p]
+            cmd = ["caelestia", "wallpaper", "set"]
             if bool(self.options.get("no_smart", False)):
                 cmd.append("--no-smart")
+            cmd.append(p)
             return cmd
 
         if target == "awww":
@@ -284,6 +285,22 @@ class TargetDispatcher:
                 text=True,
                 timeout=15,
             )
+            if (
+                res.returncode == 2
+                and active_target == "caelestia"
+                and len(cmd) >= 3
+                and cmd[2] == "set"
+            ):
+                # Fallback for legacy caelestia-cli (< v2) using `-f <path>`
+                legacy_cmd = ["caelestia", "wallpaper", "-f", str(resolved_path)]
+                if bool(self.options.get("no_smart", False)):
+                    legacy_cmd.append("--no-smart")
+                res = subprocess.run(
+                    legacy_cmd,
+                    capture_output=True,
+                    text=True,
+                    timeout=15,
+                )
             if res.returncode != 0:
                 logger.warning(
                     "Target '%s' exited %d: %s",

@@ -414,4 +414,38 @@ def test_reason_always_matches_mood_winner_not_music():
     assert "Now playing" not in intent.reason
 
 
+def test_caelestia_target_uses_set_subcommand_and_legacy_fallback(tmp_path: Path, monkeypatch):
+    import types
+
+    wp = _make_png(tmp_path / "wall.png", (80, 100, 120))
+    state_dir = tmp_path / "state"
+    dispatcher = TargetDispatcher(
+        name="caelestia",
+        options={"no_smart": True},
+        state_dir=state_dir,
+    )
+
+    # Primary command uses `caelestia wallpaper set --no-smart <path>`
+    cmd = dispatcher._build_command("caelestia", wp, "daylight")
+    assert cmd == ["caelestia", "wallpaper", "set", "--no-smart", str(wp.resolve())]
+
+    # If legacy caelestia returns exit 2 on `set`, dispatcher retries with `-f`
+    calls = []
+
+    def _fake_run(argv, capture_output=True, text=True, timeout=15):
+        calls.append(list(argv))
+        if argv[2] == "set":
+            return types.SimpleNamespace(returncode=2, stdout="", stderr="unrecognized arguments: set")
+        return types.SimpleNamespace(returncode=0, stdout="", stderr="")
+
+    monkeypatch.setattr("shutil.which", lambda name: "/usr/bin/caelestia" if name == "caelestia" else None)
+    monkeypatch.setattr("subprocess.run", _fake_run)
+
+    ok = dispatcher.apply(wp, payload={"mood": "daylight"})
+    assert ok is True
+    assert calls[0] == ["caelestia", "wallpaper", "set", "--no-smart", str(wp.resolve())]
+    assert calls[1] == ["caelestia", "wallpaper", "-f", str(wp.resolve()), "--no-smart"]
+
+
+
 

@@ -72,7 +72,7 @@ borealis mcp                  # Run Model Context Protocol (MCP) server
 ### Scheduling
 - **Systemd user timer** (recommended on NixOS/Arch): trigger `borealis apply` every `10m` via a `Type=oneshot` service + timer.
 - **Hyprland / Niri keybinds**: bind `borealis next`, `borealis prev`, and `borealis pin`.
-- **Shell / Script pipe**: `caelestia wallpaper -f "$(borealis pick --path)"`.
+- **Shell / Script pipe**: `caelestia wallpaper set "$(borealis pick --path)"`.
 
 ---
 

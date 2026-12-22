@@ -351,4 +351,80 @@ def test_music_plugin_ignores_browsers_by_default(monkeypatch):
     assert data["is_playing"] is False  # filtered even if playerctl returned firefox
 
 
+def test_desktop_plugin_ignores_hyprland_maximize_mode(monkeypatch):
+    import types
+
+    monkeypatch.setenv("HYPRLAND_INSTANCE_SIGNATURE", "test-sig")
+    monkeypatch.setattr("shutil.which", lambda name: "/usr/bin/hyprctl" if name == "hyprctl" else None)
+
+    def _make_runner(ws_payload, win_payload, clients_payload):
+        def _fake_run(cmd, capture_output=True, text=True, timeout=1.5):
+            sub = cmd[1]
+            if sub == "activeworkspace":
+                out = json.dumps(ws_payload)
+            elif sub == "activewindow":
+                out = json.dumps(win_payload)
+            elif sub == "clients":
+                out = json.dumps(clients_payload)
+            else:
+                out = "{}"
+            return types.SimpleNamespace(returncode=0, stdout=out, stderr="")
+
+        return _fake_run
+
+    # Case 1: Hyprland maximized (fullscreen=1) sets workspace hasfullscreen=True, must NOT pause
+    monkeypatch.setattr(
+        "subprocess.run",
+        _make_runner(
+            {"id": 1, "name": "1", "hasfullscreen": True},
+            {"class": "kitty", "fullscreen": 1},
+            [
+                {
+                    "mapped": True,
+                    "hidden": False,
+                    "visible": True,
+                    "workspace": {"id": 1},
+                    "fullscreen": 1,
+                }
+            ],
+        ),
+    )
+    data = DesktopContextPlugin().fetch({})
+    assert data["is_fullscreen"] is False
+    assert data["active_app"] == "kitty"
+
+    # Case 2: Genuine fullscreen (fullscreen=2) triggers is_fullscreen=True
+    monkeypatch.setattr(
+        "subprocess.run",
+        _make_runner(
+            {"id": 1, "name": "1", "hasfullscreen": True},
+            {"class": "mpv", "fullscreen": 2},
+            [],
+        ),
+    )
+    data_fs = DesktopContextPlugin().fetch({})
+    assert data_fs["is_fullscreen"] is True
+
+    # Case 3: Floating dialog focused over a visible fullscreen=2 window on the active workspace
+    monkeypatch.setattr(
+        "subprocess.run",
+        _make_runner(
+            {"id": 1, "name": "1", "hasfullscreen": True},
+            {"class": "pavucontrol", "fullscreen": 0},
+            [
+                {
+                    "mapped": True,
+                    "hidden": False,
+                    "visible": True,
+                    "workspace": {"id": 1},
+                    "fullscreen": 2,
+                }
+            ],
+        ),
+    )
+    data_bg_fs = DesktopContextPlugin().fetch({})
+    assert data_bg_fs["is_fullscreen"] is True
+
+
+
 
