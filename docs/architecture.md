@@ -15,7 +15,7 @@ Every time Borealis runs, it follows four simple steps:
 
 Plugins report **raw facts** about your environment and desktop — they never invent moods on their own. Decisions like "it's cold and gloomy outside, so pick something warm and cozy" are handled in the policy layer.
 
-Each plugin caches its results locally in SQLite so Borealis stays fast and doesn't hammer network APIs on every run. Run `borealis plugins` to inspect or toggle any plugin.
+Each plugin reads from a shared, lazy **`sources` layer** cached in SQLite — sources are only polled on demand when an enabled plugin's TTL expires, deduplicated within each run, and automatically backed off exponentially (honoring HTTP `429` `Retry-After` headers) so Borealis stays fast and never hammers upstream APIs. Run `borealis plugins` to inspect sources, refresh intervals, or toggle any plugin.
 
 | Plugin | Source | Refresh | What It Reads | What It Controls |
 |---|---|---|---|---|
@@ -23,7 +23,7 @@ Each plugin caches its results locally in SQLite so Borealis stays fast and does
 | `solar` | Local clock + coordinates | 1 min | Sun elevation, zenith, azimuth, time of day, estimated light | Brightness, Warmth, Contrast, Time Tags, Night Brightness Cap |
 | `weather` | Open-Meteo Forecast API | 15 min | Temperature, feels-like, dew point, visibility/fog, rain, snow, wind speed/gusts/direction, pressure | Warmth, Brightness, Color, Detail, Contrast, Weather Tags |
 | `air_quality` | Open-Meteo Air Quality API | 30 min | US/EU AQI, PM2.5, dust, UV index | Warmth, Color, Haze/Clear Tags |
-| `space` | NOAA geomagnetic Kp-index | 15 min | Geomagnetic storm scale (`G0`–`G5`) | Color, Detail, Contrast, Aurora Tags |
+| `space` | NOAA SWPC (`noaa_swpc`) | 15 min | Geomagnetic storms (`G0`–`G5`, Kp), solar flares (`R0`–`R5`), solar radiation (`S0`–`S5`) | Color, Detail, Contrast, Aurora & Solar Flare Tags |
 | `lunar` | Local moon phase math | 1 h | Moon illumination and phase | Night Warmth, Brightness, Moon Tags |
 | `calendar` | Local clock + hemisphere | 5 min | Day of week, weekend, current season | Seasonal Tags, Weekend Mood |
 | `theme` | XDG Desktop Portal + Caelestia scheme | 15 s | Dark/light mode, active theme name, static theme palette | Brightness Bias/Cap, Theme Palette, Dark/Bright Tags |

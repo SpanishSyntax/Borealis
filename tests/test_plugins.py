@@ -666,6 +666,61 @@ def test_source_hub_deduplicates_shared_polls_and_space_flares(tmp_path: Path, m
     assert spc["is_radiation_storm"] is True
 
 
+def test_source_hub_persistent_rate_limit_backoff_and_stale_fallback(tmp_path: Path):
+    from borealis.sources import DataSource, RateLimitError, SourceHub
+
+    state = {"calls": 0, "mode": "ok"}
+
+    class _FlakySource(DataSource):
+        name = "flaky_api"
+        network = True
+        default_ttl = 60
+
+        def fetch(self, params, http_get=None):
+            state["calls"] += 1
+            if state["mode"] == "ok":
+                return {"temp": 18.0}
+            if state["mode"] == "429":
+                raise RateLimitError("HTTP 429", retry_after=300.0)
+            raise OSError("timeout")
+
+    store = CatalogStore(db_path=tmp_path / "backoff.db")
+    try:
+        # 1. Seed a valid cached response
+        hub1 = SourceHub(sources=[_FlakySource()], store=store, base_backoff=60.0)
+        assert hub1.get("flaky_api") == {"temp": 18.0}
+        assert state["calls"] == 1
+
+        # 2. Simulate cache expiry + HTTP 429 -> returns stale payload and persists backoff
+        state["mode"] = "429"
+        hub2 = SourceHub(sources=[_FlakySource()], store=store, base_backoff=60.0)
+        res = hub2.get("flaky_api", ttl=0)  # ttl=0 forces expiry check
+        assert res == {"temp": 18.0}  # served stale cache safely
+        assert state["calls"] == 2
+
+        # 3. Fresh SourceHub (new CLI process) sees active SQLite backoff -> does NOT poll upstream!
+        hub3 = SourceHub(sources=[_FlakySource()], store=store, base_backoff=60.0)
+        res_backed_off = hub3.get("flaky_api", ttl=0)
+        assert res_backed_off == {"temp": 18.0}
+        assert state["calls"] == 2  # zero additional upstream calls during Retry-After!
+
+        # 4. Forced refresh when API recovers clears backoff cleanly
+        state["mode"] = "ok"
+        res_recovered = hub3.get("flaky_api", force=True)
+        assert res_recovered == {"temp": 18.0}
+        # Note: hub3 already cached in _run_cache above; begin_run resets per-run dedup
+        hub3.begin_run()
+        res_recovered2 = hub3.get("flaky_api", force=True)
+        assert res_recovered2 == {"temp": 18.0}
+        assert state["calls"] == 3
+        meta = next(s for s in hub3.list_sources() if s["name"] == "flaky_api")
+        assert meta["failures"] == 0
+        assert meta["backoff_remaining"] == 0.0
+    finally:
+        store.close()
+
+
+
 
 
 

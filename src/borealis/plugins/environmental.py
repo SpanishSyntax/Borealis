@@ -54,6 +54,7 @@ class LocationPlugin(SignalPlugin):
     default_ttl = 86400
     capabilities = ["latitude", "longitude", "city", "country", "source"]
     network = True
+    source_name = "ip_geolocation"
 
     def __init__(
         self,
@@ -76,6 +77,7 @@ class LocationPlugin(SignalPlugin):
         self.fallback_lon = float(self.options.get("fallback_lon", fallback_lon))
         if self.manual_lat is not None and self.manual_lon is not None:
             self.network = False
+            self.source_name = "manual"
 
     def fetch(self, context: Dict[str, Any]) -> Dict[str, Any]:
         if self.manual_lat is not None and self.manual_lon is not None:
@@ -352,6 +354,7 @@ class WeatherPlugin(SignalPlugin):
         "is_windy",
     ]
     network = True
+    source_name = "open_meteo_weather"
 
     @staticmethod
     def _deg_to_compass(deg: float) -> str:
@@ -508,6 +511,7 @@ class AirQualityPlugin(SignalPlugin):
         "is_hazy",
     ]
     network = True
+    source_name = "open_meteo_air_quality"
 
     def fetch(self, context: Dict[str, Any]) -> Dict[str, Any]:
         location = context.get("location", {})
@@ -586,6 +590,7 @@ class SpaceWeatherPlugin(SignalPlugin):
         "is_radiation_storm",
     ]
     network = True
+    source_name = "noaa_swpc"
 
     _NOAA_LEVEL_LABELS = (
         "none",

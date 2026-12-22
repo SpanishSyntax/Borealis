@@ -607,13 +607,19 @@ def main(argv: Optional[List[str]] = None) -> int:
 
             if args.action == "list":
                 if _is_structured():
-                    _emit_structured({"plugins": plist})
+                    _emit_structured(
+                        {
+                            "plugins": plist,
+                            "sources": engine.bus.sources.list_sources(),
+                        }
+                    )
                     return 0
                 if hasattr(ui, "table"):
                     rows = [
                         [
                             p["name"],
                             "ON" if p["enabled"] else "OFF",
+                            str(p.get("source", "local")),
                             f"{p['ttl']}s",
                             ", ".join(p.get("affects", [])) or "—",
                             p["description"],
@@ -621,9 +627,9 @@ def main(argv: Optional[List[str]] = None) -> int:
                         for p in plist
                     ]
                     ui.table(
-                        headers=["Plugin", "State", "Refresh", "Controls", "What It Reads"],
+                        headers=["Plugin", "State", "Source", "Refresh", "Controls", "What It Reads"],
                         rows=rows,
-                        alignments=["left", "center", "right", "left", "left"],
+                        alignments=["left", "center", "left", "right", "left", "left"],
                         title="BOREALIS SIGNAL PLUGINS",
                     )
                 else:
@@ -642,7 +648,11 @@ def main(argv: Optional[List[str]] = None) -> int:
                     ui.error("Interactive 'plugins toggle' requires a TTY. Use 'plugins enable|disable <name>'.")
                     return 1
                 options = [
-                    (p["name"], p["name"], f"{p['ttl']}s · {p['description']}")
+                    (
+                        p["name"],
+                        p["name"],
+                        f"{p.get('source', 'local')} · {p['ttl']}s · {p['description']}",
+                    )
                     for p in plist
                 ]
                 preselected = {p["name"] for p in plist if p["enabled"]}

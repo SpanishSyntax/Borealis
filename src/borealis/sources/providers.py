@@ -2,21 +2,49 @@
 
 from __future__ import annotations
 
+import email.utils
 import json
+import time
+import urllib.error
 import urllib.request
 from typing import Any, Dict, List, Optional
 
-from borealis.sources.base import DataSource, HttpGetFn
+from borealis.sources.base import DataSource, HttpGetFn, RateLimitError
 
 USER_AGENT = "Borealis-Wallpaper-Engine/0.2.0"
 
 
+def _parse_retry_after(raw: Optional[str]) -> Optional[float]:
+    if not raw:
+        return None
+    text = raw.strip()
+    try:
+        return max(0.0, float(text))
+    except ValueError:
+        pass
+    try:
+        dt = email.utils.parsedate_to_datetime(text)
+        return max(0.0, dt.timestamp() - time.time())
+    except Exception:
+        return None
+
+
 def http_get_json(url: str, timeout: float = 5.0) -> Any:
-    """Fetch JSON over HTTPS with Borealis User-Agent."""
+    """Fetch JSON over HTTPS with Borealis User-Agent and 429 Retry-After detection."""
     req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
-        if resp.status == 200:
-            return json.loads(resp.read().decode("utf-8"))
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            if resp.status == 200:
+                return json.loads(resp.read().decode("utf-8"))
+    except urllib.error.HTTPError as exc:
+        if exc.code in (429, 503):
+            retry_after = _parse_retry_after(
+                exc.headers.get("Retry-After") if exc.headers else None
+            )
+            raise RateLimitError(
+                f"HTTP {exc.code} from {url}", retry_after=retry_after
+            ) from exc
+        raise
     return None
 
 
@@ -35,6 +63,8 @@ class IPGeolocationSource(DataSource):
     ) -> Optional[Dict[str, Any]]:
         getter = http_get or http_get_json
 
+        rate_err: Optional[RateLimitError] = None
+
         # Primary: ipapi.co
         try:
             payload = getter("https://ipapi.co/json/", 4.0)
@@ -52,6 +82,8 @@ class IPGeolocationSource(DataSource):
                     "source": "ipapi",
                     "online": True,
                 }
+        except RateLimitError as exc:
+            rate_err = exc
         except Exception:
             pass
 
@@ -67,9 +99,13 @@ class IPGeolocationSource(DataSource):
                     "source": "ipwhois",
                     "online": True,
                 }
+        except RateLimitError as exc:
+            rate_err = exc
         except Exception:
             pass
 
+        if rate_err is not None:
+            raise rate_err
         return None
 
 
@@ -109,6 +145,8 @@ class OpenMeteoWeatherSource(DataSource):
                 cand = getter(url, 5.0)
                 if isinstance(cand, dict) and isinstance(cand.get("current"), dict):
                     return cand
+            except RateLimitError:
+                raise
             except Exception:
                 continue
         return None
@@ -139,6 +177,8 @@ class OpenMeteoAirQualitySource(DataSource):
             cand = getter(url, 5.0)
             if isinstance(cand, dict) and isinstance(cand.get("current"), dict):
                 return cand
+        except RateLimitError:
+            raise
         except Exception:
             pass
         return None
@@ -167,6 +207,8 @@ class NoaaSwpcSource(DataSource):
         r_text = ""
         s_text = ""
 
+        rate_err: Optional[RateLimitError] = None
+
         # 1. NOAA R/S/G official scales (single JSON gives flares, radiation, geomagnetic)
         try:
             scales = getter(
@@ -189,6 +231,8 @@ class NoaaSwpcSource(DataSource):
                         r_scale, r_text = val, txt
                     elif key == "S":
                         s_scale, s_text = val, txt
+        except RateLimitError as exc:
+            rate_err = exc
         except Exception:
             pass
 
@@ -203,10 +247,14 @@ class NoaaSwpcSource(DataSource):
                     kp_val = float(
                         latest.get("estimated_kp", latest.get("kp_index", 0.0))
                     )
+        except RateLimitError as exc:
+            rate_err = exc
         except Exception:
             pass
 
         if kp_val is None and g_scale is None and r_scale is None and s_scale is None:
+            if rate_err is not None:
+                raise rate_err
             return None
 
         if kp_val is None:

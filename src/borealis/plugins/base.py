@@ -24,6 +24,7 @@ class SignalPlugin(ABC):
     default_ttl: int = 900
     capabilities: List[str] = []
     network: bool = False
+    source_name: str = "local"
 
     def __init__(
         self,
@@ -107,6 +108,7 @@ class SignalPlugin(ABC):
             "enabled": self.enabled,
             "ttl": self.ttl,
             "network": self.network,
+            "source": self.source_name,
             "capabilities": list(self.capabilities),
             "last_fetched": self._last_fetched,
         }

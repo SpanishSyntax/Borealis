@@ -638,7 +638,11 @@ def _browse_tags(engine: BorealisEngine) -> None:
 def _toggle_plugins(engine: BorealisEngine, persist_setting: PersistFn) -> None:
     plist = engine.bus.list_plugins()
     options = [
-        (p["name"], p["name"], f"{p['ttl']}s · {p['description']}")
+        (
+            p["name"],
+            p["name"],
+            f"{p.get('source', 'local')} · {p['ttl']}s · {p['description']}",
+        )
         for p in plist
     ]
     preselected = {p["name"] for p in plist if p["enabled"]}

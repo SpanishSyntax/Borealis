@@ -1,6 +1,6 @@
 """Shared upstream polling & caching sources layer for Borealis."""
 
-from borealis.sources.base import DataSource, HttpGetFn, SourceHub
+from borealis.sources.base import DataSource, HttpGetFn, RateLimitError, SourceHub
 from borealis.sources.providers import (
     IPGeolocationSource,
     NoaaSwpcSource,
@@ -13,6 +13,7 @@ from borealis.sources.providers import (
 __all__ = [
     "DataSource",
     "HttpGetFn",
+    "RateLimitError",
     "SourceHub",
     "IPGeolocationSource",
     "OpenMeteoWeatherSource",
