@@ -584,6 +584,16 @@ class BorealisEngine:
         wkday = str(cal_src.get("weekday", "")).capitalize()
         season = str(cal_src.get("season", ""))
 
+        aqi_pm = f" · PM2.5 {aqi.get('pm2_5')}" if aqi.get("pm2_5") is not None else ""
+        aqi_dust = (
+            f" · Dust {aqi.get('dust')}"
+            if float(aqi.get("dust", 0.0) or 0.0) > 0.0
+            else ""
+        )
+        spc_act = str(spc.get("activity") or "quiet").replace("_", " ")
+        spc_flare = str(spc.get("flare_scale") or "R0")
+        spc_rad = str(spc.get("radiation_scale") or "S0")
+
         lines = [
             f"{ui.bold('Location:')}      {loc.get('city', 'Unknown')}, {loc.get('country', '')} ({loc.get('latitude')}, {loc.get('longitude')}) [{ui.dim(str(loc.get('source', '')))}]",
             f"{ui.bold('Sun:')}           {sol.get('elevation_deg')}° ({ui.dim(str(tod))}{zen_str}{az_str}) · {sol.get('estimated_lumens', 0)} lm",
@@ -591,7 +601,8 @@ class BorealisEngine:
             f"{ui.bold('Weather:')}       {wth.get('temperature', 0)}°C (feels {wth.get('apparent_temperature', wth.get('temperature', 0))}°C) · {wth.get('description', 'N/A')} · Clouds {wth.get('clouds', 0)}%",
             f"{ui.bold('Atmosphere:')}    Visibility {vis_str} · Humidity {wth.get('humidity', 0)}%{dew_str}{precip_str}",
             f"{ui.bold('Wind & Press:')}  {wind_line}{press_str}",
-            f"{ui.bold('Air & Space:')}   AQI {aqi.get('us_aqi', '-')} ({aqi.get('category', 'n/a')}) · UV {aqi.get('uv_index', 0)} · Geomagnetic Kp {spc.get('kp_index', 0)} ({spc.get('scale', 'G0')})",
+            f"{ui.bold('Air Quality:')}   AQI {aqi.get('us_aqi', '-')} ({aqi.get('category', 'n/a')}){aqi_pm}{aqi_dust} · UV {aqi.get('uv_index', 0)}",
+            f"{ui.bold('Space:')}         Kp {spc.get('kp_index', 0)} ({spc.get('scale', 'G0')} {ui.dim(spc_act)}) · Solar Flares {spc_flare} · Radiation {spc_rad}",
             f"{ui.bold('Calendar:')}      {wkday} {cal_src.get('hour', 0)}:{int(cal_src.get('minute', 0)):02d} · Season: {season}",
             f"{ui.bold('Wellbeing:')}     Load {stress_pct}%{temp_str} · Screen {screen_h}h{fatigue_flag}{batt_str}",
         ]

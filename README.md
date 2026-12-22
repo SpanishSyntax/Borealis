@@ -23,7 +23,7 @@ Borealis is a **lightweight CLI tool** — no background process sitting in memo
   - `solar`: Sun elevation, zenith, azimuth, sunrise/midday/sunset progression, estimated light, and night eye-safety brightness cap.
   - `weather`: Temperature, feels-like, dew point, visibility/fog, separate rain and snowfall, wind speed/gusts/direction, and pressure — split into independent stacking signals (`thermal`, `rain`/`snow`/`storm`, `fog`, `wind`) while policy decides whether to mirror or counter gloomy weather with cozy warmth.
   - `air_quality`: US/EU AQI, PM2.5, dust, and UV index.
-  - `space`: Live NOAA geomagnetic storm index (`G0`–`G5`).
+  - `space`: Live NOAA geomagnetic storms (`G0`–`G5`), solar flares (`R0`–`R5`), and solar radiation (`S0`–`S5`) via the shared `sources` layer.
   - `lunar`: Local moon phase and illumination.
   - `calendar`: Hemisphere-aware season and weekday/weekend rhythm.
 - **Appearance**:

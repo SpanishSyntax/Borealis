@@ -3,14 +3,14 @@
 from __future__ import annotations
 
 import datetime
-import json
 import math
-import urllib.request
 from typing import Any, Dict, Optional
 
 from borealis.plugins.base import SignalPlugin
+from borealis.sources.providers import USER_AGENT, http_get_json
 
-USER_AGENT = "Borealis-Wallpaper-Engine/0.2.0"
+# Kept as module-level indirection for tests/overrides
+_http_get_json = http_get_json
 
 # WMO Weather Interpretation Codes (Open-Meteo)
 WMO_DESCRIPTIONS: Dict[int, str] = {
@@ -43,14 +43,6 @@ WMO_DESCRIPTIONS: Dict[int, str] = {
     96: "Thunderstorm with slight hail",
     99: "Thunderstorm with heavy hail",
 }
-
-
-def _http_get_json(url: str, timeout: float = 5.0) -> Any:
-    req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
-        if resp.status == 200:
-            return json.loads(resp.read().decode("utf-8"))
-    return None
 
 
 class LocationPlugin(SignalPlugin):
@@ -96,40 +88,13 @@ class LocationPlugin(SignalPlugin):
                 "online": True,
             }
 
-        # Primary: ipapi.co
-        try:
-            payload = _http_get_json("https://ipapi.co/json/", timeout=4.0)
-            if (
-                isinstance(payload, dict)
-                and "latitude" in payload
-                and "longitude" in payload
-                and not payload.get("error")
-            ):
-                return {
-                    "latitude": float(payload["latitude"]),
-                    "longitude": float(payload["longitude"]),
-                    "city": payload.get("city", "Unknown"),
-                    "country": payload.get("country_name", "Unknown"),
-                    "source": "ipapi",
-                    "online": True,
-                }
-        except Exception:
-            pass
-
-        # Secondary fallback: ipwho.is (HTTPS, no key, generous limit)
-        try:
-            payload = _http_get_json("https://ipwho.is/", timeout=4.0)
-            if isinstance(payload, dict) and payload.get("success"):
-                return {
-                    "latitude": float(payload["latitude"]),
-                    "longitude": float(payload["longitude"]),
-                    "city": payload.get("city", "Unknown"),
-                    "country": payload.get("country", "Unknown"),
-                    "source": "ipwhois",
-                    "online": True,
-                }
-        except Exception:
-            pass
+        payload = self.get_source(
+            "ip_geolocation",
+            ttl=self.ttl,
+            http_get=_http_get_json,
+        )
+        if isinstance(payload, dict) and payload.get("online"):
+            return dict(payload)
 
         return {
             "latitude": self.fallback_lat,
@@ -399,28 +364,12 @@ class WeatherPlugin(SignalPlugin):
         lat = float(location.get("latitude", 0.0))
         lon = float(location.get("longitude", 0.0))
 
-        full_fields = (
-            "temperature_2m,relative_humidity_2m,apparent_temperature,dew_point_2m,"
-            "precipitation,rain,showers,snowfall,weather_code,cloud_cover,visibility,"
-            "wind_speed_10m,wind_gusts_10m,wind_direction_10m,surface_pressure"
+        data = self.get_source(
+            "open_meteo_weather",
+            params={"latitude": round(lat, 3), "longitude": round(lon, 3)},
+            ttl=self.ttl,
+            http_get=_http_get_json,
         )
-        basic_fields = (
-            "temperature_2m,relative_humidity_2m,apparent_temperature,"
-            "precipitation,weather_code,cloud_cover,wind_speed_10m"
-        )
-        data = None
-        for fields in (full_fields, basic_fields):
-            url = (
-                f"https://api.open-meteo.com/v1/forecast?"
-                f"latitude={lat:.4f}&longitude={lon:.4f}&current={fields}"
-            )
-            try:
-                cand = _http_get_json(url, timeout=5.0)
-                if isinstance(cand, dict) and "current" in cand:
-                    data = cand
-                    break
-            except Exception:
-                continue
 
         if isinstance(data, dict) and "current" in data:
             cur = data["current"]
@@ -565,46 +514,43 @@ class AirQualityPlugin(SignalPlugin):
         lat = float(location.get("latitude", 0.0))
         lon = float(location.get("longitude", 0.0))
 
-        url = (
-            f"https://air-quality-api.open-meteo.com/v1/air-quality?"
-            f"latitude={lat:.4f}&longitude={lon:.4f}"
-            f"&current=us_aqi,european_aqi,pm2_5,pm10,dust,uv_index"
+        data = self.get_source(
+            "open_meteo_air_quality",
+            params={"latitude": round(lat, 3), "longitude": round(lon, 3)},
+            ttl=self.ttl,
+            http_get=_http_get_json,
         )
-        try:
-            data = _http_get_json(url, timeout=5.0)
-            if isinstance(data, dict) and "current" in data:
-                cur = data["current"]
-                us_aqi = int(cur.get("us_aqi") or 0)
-                eu_aqi = int(cur.get("european_aqi") or 0)
-                pm2_5 = float(cur.get("pm2_5") or 0.0)
-                pm10 = float(cur.get("pm10") or 0.0)
-                dust = float(cur.get("dust") or 0.0)
-                uv = float(cur.get("uv_index") or 0.0)
+        if isinstance(data, dict) and "current" in data:
+            cur = data["current"]
+            us_aqi = int(cur.get("us_aqi") or 0)
+            eu_aqi = int(cur.get("european_aqi") or 0)
+            pm2_5 = float(cur.get("pm2_5") or 0.0)
+            pm10 = float(cur.get("pm10") or 0.0)
+            dust = float(cur.get("dust") or 0.0)
+            uv = float(cur.get("uv_index") or 0.0)
 
-                if us_aqi <= 50:
-                    cat = "good"
-                elif us_aqi <= 100:
-                    cat = "moderate"
-                elif us_aqi <= 150:
-                    cat = "unhealthy_sensitive"
-                elif us_aqi <= 200:
-                    cat = "unhealthy"
-                else:
-                    cat = "hazardous"
+            if us_aqi <= 50:
+                cat = "good"
+            elif us_aqi <= 100:
+                cat = "moderate"
+            elif us_aqi <= 150:
+                cat = "unhealthy_sensitive"
+            elif us_aqi <= 200:
+                cat = "unhealthy"
+            else:
+                cat = "hazardous"
 
-                return {
-                    "us_aqi": us_aqi,
-                    "european_aqi": eu_aqi,
-                    "pm2_5": round(pm2_5, 1),
-                    "pm10": round(pm10, 1),
-                    "dust": round(dust, 1),
-                    "uv_index": round(uv, 1),
-                    "category": cat,
-                    "is_hazy": us_aqi > 100 or dust > 40.0 or pm2_5 > 35.0,
-                    "online": True,
-                }
-        except Exception:
-            pass
+            return {
+                "us_aqi": us_aqi,
+                "european_aqi": eu_aqi,
+                "pm2_5": round(pm2_5, 1),
+                "pm10": round(pm10, 1),
+                "dust": round(dust, 1),
+                "uv_index": round(uv, 1),
+                "category": cat,
+                "is_hazy": us_aqi > 100 or dust > 40.0 or pm2_5 > 35.0,
+                "online": True,
+            }
 
         return {
             "us_aqi": 25,
@@ -620,14 +566,42 @@ class AirQualityPlugin(SignalPlugin):
 
 
 class SpaceWeatherPlugin(SignalPlugin):
-    """Fixed NOAA SWPC geomagnetic Kp-index and storm scale parser."""
+    """Live NOAA SWPC space weather: geomagnetic Kp storms (G), solar flares (R), and radiation (S)."""
 
     name = "space"
-    description = "Live NOAA geomagnetic Kp-index and solar storms (fires when Kp >= 5)"
-    affects = ["Color", "Detail", "Contrast", "Aurora Tags"]
+    description = "Live NOAA geomagnetic storms (G0-G5), solar flares (R0-R5), and solar radiation (S0-S5)"
+    affects = ["Color", "Detail", "Contrast", "Aurora & Solar Flare Tags"]
     default_ttl = 900
-    capabilities = ["kp_index", "scale", "activity", "is_storm"]
+    capabilities = [
+        "kp_index",
+        "scale",
+        "activity",
+        "is_storm",
+        "flare_level",
+        "flare_scale",
+        "flare_activity",
+        "is_flare",
+        "radiation_level",
+        "radiation_scale",
+        "is_radiation_storm",
+    ]
     network = True
+
+    _NOAA_LEVEL_LABELS = (
+        "none",
+        "minor",
+        "moderate",
+        "strong",
+        "severe",
+        "extreme",
+    )
+
+    @classmethod
+    def _level_label(cls, level: int, fallback: str = "") -> str:
+        if fallback:
+            return fallback
+        idx = max(0, min(len(cls._NOAA_LEVEL_LABELS) - 1, int(level)))
+        return cls._NOAA_LEVEL_LABELS[idx]
 
     @staticmethod
     def _classify_kp(kp: float) -> Dict[str, Any]:
@@ -655,42 +629,42 @@ class SpaceWeatherPlugin(SignalPlugin):
         }
 
     def fetch(self, context: Dict[str, Any]) -> Dict[str, Any]:
-        # Primary: real-time 1-minute planetary K-index list
-        try:
-            data = _http_get_json(
-                "https://services.swpc.noaa.gov/json/planetary_k_index_1m.json",
-                timeout=5.0,
+        raw = self.get_source(
+            "noaa_swpc",
+            ttl=self.ttl,
+            http_get=_http_get_json,
+        )
+        if isinstance(raw, dict) and raw.get("online"):
+            kp = float(raw.get("kp_index", 0.0) or 0.0)
+            out = self._classify_kp(kp)
+            r_level = max(0, min(5, int(raw.get("r_level", 0) or 0)))
+            s_level = max(0, min(5, int(raw.get("s_level", 0) or 0)))
+            out.update(
+                {
+                    "flare_level": r_level,
+                    "flare_scale": f"R{r_level}",
+                    "flare_activity": self._level_label(
+                        r_level, str(raw.get("r_text", ""))
+                    ),
+                    "is_flare": r_level >= 1,
+                    "radiation_level": s_level,
+                    "radiation_scale": f"S{s_level}",
+                    "is_radiation_storm": s_level >= 1,
+                }
             )
-            if isinstance(data, list) and data:
-                latest = data[-1]
-                if isinstance(latest, dict):
-                    kp = float(
-                        latest.get("estimated_kp", latest.get("kp_index", 0.0))
-                    )
-                    return self._classify_kp(kp)
-        except Exception:
-            pass
-
-        # Fallback: noaa-scales.json (dict keyed by "0" -> {"G": {"Scale": "0"}})
-        try:
-            data = _http_get_json(
-                "https://services.swpc.noaa.gov/products/noaa-scales.json",
-                timeout=5.0,
-            )
-            if isinstance(data, dict) and "0" in data:
-                current = data["0"]
-                if isinstance(current, dict) and isinstance(current.get("G"), dict):
-                    g_scale = int(current["G"].get("Scale") or 0)
-                    # Map G1..G5 to approximate Kp 5..9
-                    kp = float(g_scale + 4) if g_scale > 0 else 1.0
-                    return self._classify_kp(kp)
-        except Exception:
-            pass
+            return out
 
         return {
             "kp_index": 0.0,
             "scale": "G0",
             "activity": "quiet",
             "is_storm": False,
+            "flare_level": 0,
+            "flare_scale": "R0",
+            "flare_activity": "none",
+            "is_flare": False,
+            "radiation_level": 0,
+            "radiation_scale": "S0",
+            "is_radiation_storm": False,
             "online": False,
         }

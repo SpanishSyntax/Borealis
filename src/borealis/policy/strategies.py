@@ -429,7 +429,7 @@ def build_target_intent(
                     )
                 )
 
-    # 3. Geomagnetic space weather (NOAA Kp)
+    # 3. Space weather (NOAA geomagnetic Kp storms & solar flares)
     kp = float(space.get("kp_index", 0.0) or 0.0)
     if kp >= 5.0:
         contributions.append(
@@ -444,6 +444,25 @@ def build_target_intent(
                 busyness=0.65,
                 contrast=0.65,
                 tags={"aurora": 1.2, "space": 0.8, "cosmos": 0.7},
+            )
+        )
+
+    flare_level = int(space.get("flare_level", 0) or 0)
+    if flare_level >= 1 or space.get("is_flare"):
+        flare_scale = str(space.get("flare_scale") or f"R{max(1, flare_level)}")
+        flare_act = str(space.get("flare_activity") or "active")
+        contributions.append(
+            IntentContribution(
+                source="space:solar_flare",
+                plugin="space",
+                priority=80,
+                weight=_plugin_weight(plugin_configs, "space", 0.65),
+                mood="solar_flare",
+                reason=f"Solar flare {flare_scale} ({flare_act})",
+                warmth=0.68,
+                chroma=0.74,
+                contrast=0.70,
+                tags={"solar": 1.0, "space": 0.9, "cosmos": 0.8, "dramatic": 0.5},
             )
         )
 

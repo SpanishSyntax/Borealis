@@ -5,7 +5,9 @@ from __future__ import annotations
 import logging
 import time
 from abc import ABC, abstractmethod
-from typing import TYPE_CHECKING, Any, Dict, Iterable, List, Optional
+from typing import TYPE_CHECKING, Any, Callable, Dict, Iterable, List, Optional
+
+from borealis.sources import SourceHub, build_default_sources
 
 if TYPE_CHECKING:
     from borealis.catalog.store import CatalogStore
@@ -34,6 +36,29 @@ class SignalPlugin(ABC):
         self.options = options or {}
         self._last_fetched: float = 0.0
         self._cached: Dict[str, Any] = {}
+        self.sources: Optional[SourceHub] = None
+        self._current_force: bool = False
+        self._current_offline: bool = False
+
+    def get_source(
+        self,
+        name: str,
+        params: Optional[Dict[str, Any]] = None,
+        ttl: Optional[int] = None,
+        http_get: Optional[Callable[[str, float], Any]] = None,
+    ) -> Optional[Dict[str, Any]]:
+        """Read a shared upstream data source via the injected SourceHub."""
+        hub = self.sources
+        if hub is None:
+            hub = SourceHub(sources=build_default_sources())
+        return hub.get(
+            name,
+            params=params,
+            ttl=ttl,
+            force=self._current_force,
+            offline=self._current_offline,
+            http_get=http_get,
+        )
 
     @abstractmethod
     def fetch(self, context: Dict[str, Any]) -> Dict[str, Any]:
@@ -59,6 +84,7 @@ class SignalPlugin(ABC):
             return self._cached
 
         try:
+            self._current_force = force
             data = self.fetch(context)
             if isinstance(data, dict):
                 self._cached = data
@@ -66,6 +92,8 @@ class SignalPlugin(ABC):
                 return data
         except Exception as exc:
             logger.warning("Plugin '%s' failed: %s", self.name, exc)
+        finally:
+            self._current_force = False
 
         if self._cached:
             return self._cached
@@ -85,15 +113,22 @@ class SignalPlugin(ABC):
 
 
 class SignalBus:
-    """Coordinates enabled signal plugins with per-plugin TTL and SQLite persistence."""
+    """Coordinates enabled signal plugins with per-plugin TTL, shared SourceHub, and SQLite persistence."""
 
     def __init__(
         self,
         plugins: List[SignalPlugin],
         store: Optional["CatalogStore"] = None,
+        sources: Optional[SourceHub] = None,
     ) -> None:
         self.plugins = plugins
         self.store = store
+        self.sources = sources or SourceHub(
+            sources=build_default_sources(),
+            store=store,
+        )
+        for plugin in self.plugins:
+            plugin.sources = self.sources
         self._load_persisted_caches()
 
     def _load_persisted_caches(self) -> None:
@@ -119,11 +154,13 @@ class SignalBus:
         now = time.time()
         forced_set = set(force_plugins) if force_plugins else set()
         context: Dict[str, Any] = {}
+        self.sources.begin_run()
 
         for plugin in self.plugins:
             if not plugin.enabled:
                 continue
 
+            plugin._current_offline = offline
             if offline and plugin.network:
                 if plugin._cached:
                     context[plugin.name] = plugin._cached

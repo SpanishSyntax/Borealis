@@ -528,6 +528,30 @@ palette = ["#00ffaa"]
     assert "#00ffaa" in rule_intent.palette
 
 
+def test_solar_flare_signal_emits_solar_flare_intent():
+    ctx = {
+        "solar": {"elevation_deg": 30.0, "is_day": True},
+        "space": {
+            "kp_index": 2.1,
+            "scale": "G0",
+            "is_storm": False,
+            "flare_level": 3,
+            "flare_scale": "R3",
+            "flare_activity": "strong",
+            "is_flare": True,
+            "radiation_level": 0,
+            "radiation_scale": "S0",
+        },
+    }
+    intent = build_target_intent(ctx, mode="adaptive")
+    assert intent.mood == "solar_flare"
+    assert any(s["source"] == "space:solar_flare" for s in intent.signal_log)
+    assert intent.tags.get("solar", 0.0) > 0.0
+    assert intent.tags.get("space", 0.0) > 0.0
+    assert "Solar flare R3" in intent.reason
+
+
+
 
 
 

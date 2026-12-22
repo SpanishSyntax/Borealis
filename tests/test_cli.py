@@ -34,6 +34,8 @@ def test_cli_status_offline(capsys, tmp_path: Path):
     assert ret == 0
     captured = capsys.readouterr()
     assert "BOREALIS TELEMETRY DASHBOARD" in captured.out
+    assert "Air Quality:" in captured.out
+    assert "Space:" in captured.out
 
 
 def test_cli_pick_path_tags_and_plugins(capsys, tmp_path: Path):

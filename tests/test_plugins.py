@@ -591,6 +591,82 @@ def test_weather_air_quality_and_location_payload_parsing(monkeypatch):
     assert aq_off["category"] == "good"
 
 
+def test_source_hub_deduplicates_shared_polls_and_space_flares(tmp_path: Path, monkeypatch):
+    import borealis.plugins.environmental as env_mod
+    from borealis.plugins.base import SignalPlugin
+    from borealis.sources import DataSource, SourceHub
+
+    # 1. Two plugins reading the same source in one SignalBus.collect() only poll once
+    poll_count = {"n": 0}
+
+    class _CountingSource(DataSource):
+        name = "shared_feed"
+        network = True
+        default_ttl = 600
+
+        def fetch(self, params, http_get=None):
+            poll_count["n"] += 1
+            return {"value": 42, "tag": params.get("region", "eu")}
+
+    class _ConsumerA(SignalPlugin):
+        name = "consumer_a"
+        network = True
+
+        def fetch(self, context):
+            return self.get_source("shared_feed", params={"region": "eu"}) or {}
+
+    class _ConsumerB(SignalPlugin):
+        name = "consumer_b"
+        network = True
+
+        def fetch(self, context):
+            return self.get_source("shared_feed", params={"region": "eu"}) or {}
+
+    store = CatalogStore(db_path=tmp_path / "sources.db")
+    try:
+        hub = SourceHub(sources=[_CountingSource()], store=store)
+        bus = SignalBus(plugins=[_ConsumerA(), _ConsumerB()], store=store, sources=hub)
+
+        ctx = bus.collect(force=True)
+        assert ctx["consumer_a"]["value"] == 42
+        assert ctx["consumer_b"]["value"] == 42
+        assert poll_count["n"] == 1  # Shared across both plugins in a single run!
+
+        # New SourceHub against same SQLite store reuses persisted cache without polling
+        hub2 = SourceHub(sources=[_CountingSource()], store=store)
+        cached = hub2.get("shared_feed", params={"region": "eu"})
+        assert cached == {"value": 42, "tag": "eu"}
+        assert poll_count["n"] == 1
+    finally:
+        store.close()
+
+    # 2. SpaceWeatherPlugin parses NOAA G/R/S scales + Kp-index from shared noaa_swpc source
+    def _noaa_http(url, timeout=5.0):
+        if "noaa-scales.json" in url:
+            return {
+                "0": {
+                    "G": {"Scale": "2", "Text": "moderate"},
+                    "R": {"Scale": "3", "Text": "strong"},
+                    "S": {"Scale": "1", "Text": "minor"},
+                }
+            }
+        return [{"estimated_kp": 6.4}]
+
+    monkeypatch.setattr(env_mod, "_http_get_json", _noaa_http)
+    spc = SpaceWeatherPlugin().fetch({})
+    assert spc["online"] is True
+    assert spc["kp_index"] == 6.4
+    assert spc["scale"] == "G2"
+    assert spc["is_storm"] is True
+    assert spc["flare_scale"] == "R3"
+    assert spc["flare_level"] == 3
+    assert spc["flare_activity"] == "strong"
+    assert spc["is_flare"] is True
+    assert spc["radiation_scale"] == "S1"
+    assert spc["is_radiation_storm"] is True
+
+
+
 
 
 

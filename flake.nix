@@ -19,11 +19,9 @@
     systems = flake-utils.lib.defaultSystems;
   in
     flake-utils.lib.eachSystem systems (system: let
-      pkgs = import nixpkgs {
-        inherit system;
-        overlays = [prism.overlays.default];
-      };
+      pkgs = nixpkgs.legacyPackages.${system};
       lib = pkgs.lib;
+      prismPkg = prism.packages.${system}.default;
 
       borealisPackage = pkgs.python3Packages.buildPythonApplication {
         pname = "borealis";
@@ -36,7 +34,7 @@
         ];
 
         propagatedBuildInputs = [
-          pkgs.python3Packages.prism
+          prismPkg
           pkgs.python3Packages.pillow
         ];
 
@@ -88,7 +86,7 @@
           (python3.withPackages (ps: [
             ps.setuptools
             ps.pytest
-            ps.prism
+            prismPkg
             ps.pillow
           ]))
           procps
