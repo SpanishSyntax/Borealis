@@ -3,8 +3,36 @@
 from __future__ import annotations
 
 import json
+from pathlib import Path
+
+import pytest
+from PIL import Image
 
 from borealis.mcp import StdioMCPServer, execute_tool
+
+
+@pytest.fixture
+def isolated_mcp_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    wp_dir = tmp_path / "walls"
+    wp_dir.mkdir()
+    img = wp_dir / "alpine_mist.png"
+    Image.new("RGB", (64, 64), (70, 90, 120)).save(img, "PNG")
+    Path(f"{img}.json").write_text(
+        json.dumps({"tags": ["mood:calm", "subject:mountain"], "artist": "Friedrich"}),
+        encoding="utf-8",
+    )
+
+    cfg = tmp_path / "borealis.toml"
+    cfg.write_text(
+        f'[general]\ntarget = "none"\ncooldown = 0\n'
+        f'catalog_path = "{tmp_path / "cat.db"}"\n'
+        f'state_dir = "{tmp_path / "state"}"\n'
+        f'wallpaper_dirs = ["{wp_dir}"]\n'
+        f'[location]\nlatitude = 52.0\nlongitude = 4.35\n',
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("BOREALIS_CONFIG", str(cfg))
+    return img
 
 
 def test_mcp_initialize() -> None:
@@ -57,24 +85,24 @@ def test_mcp_unknown_method() -> None:
     assert resp["error"]["code"] == -32601
 
 
-def test_execute_borealis_status_offline() -> None:
+def test_execute_borealis_status_offline(isolated_mcp_env: Path) -> None:
     res = execute_tool("borealis_status", {"offline": True})
     assert res["status"] == "ok"
     assert "timestamp" in res
     assert "mood" in res
     assert "tags" in res
     assert "context" in res
-    assert "indexed_wallpapers" in res
+    assert res["indexed_wallpapers"] == 1
     assert isinstance(res["context"], dict)
 
 
-def test_execute_unknown_tool() -> None:
+def test_execute_unknown_tool(isolated_mcp_env: Path) -> None:
     res = execute_tool("nonexistent_tool", {})
     assert res["status"] == "error"
     assert "Unknown tool" in res["error"]
 
 
-def test_mcp_tools_call_handler() -> None:
+def test_mcp_tools_call_handler(isolated_mcp_env: Path) -> None:
     server = StdioMCPServer()
     req = {
         "jsonrpc": "2.0",
@@ -95,3 +123,20 @@ def test_mcp_tools_call_handler() -> None:
     assert parsed["status"] == "ok"
     assert "mood" in parsed
     assert "context" in parsed
+
+
+def test_mcp_search_explain_and_plugins_isolated(isolated_mcp_env: Path) -> None:
+    search_res = execute_tool("borealis_search", {"query": "Friedrich"})
+    assert search_res["status"] == "ok"
+    assert search_res["count"] == 1
+    assert search_res["results"][0]["path"] == str(isolated_mcp_env.resolve())
+
+    explain_res = execute_tool("borealis_explain", {"limit": 5, "offline": True})
+    assert explain_res["status"] == "ok"
+    assert explain_res["total_candidates"] == 1
+    assert len(explain_res["top"]) == 1
+
+    plugins_res = execute_tool("borealis_plugins", {})
+    assert plugins_res["status"] == "ok"
+    names = {p["name"] for p in plugins_res["plugins"]}
+    assert {"solar", "weather", "desktop", "audio", "music", "taste"} <= names

@@ -160,3 +160,77 @@ def test_catalog_sync_follows_symlinked_directories(tmp_path: Path):
         assert store.get_entry(img) is not None
     finally:
         store.close()
+
+
+def test_folder_manifest_loads_and_reloads_on_mtime_change(tmp_path: Path):
+    import os
+
+    wp_dir = tmp_path / "collection"
+    img_root = _make_png(wp_dir / "fjord.png", (40, 80, 120))
+    img_nested = _make_png(wp_dir / "night" / "lantern.png", (190, 120, 45))
+
+    manifest = wp_dir / "wallpapers.toml"
+    manifest.write_text(
+        """
+[[wallpaper]]
+file = "fjord.png"
+artist = "Bierstadt"
+tags = ["subject:mountain", "mood:calm"]
+weight = 1.4
+
+[[wallpaper]]
+file = "night/lantern.png"
+artist = "Hiroshige"
+tags = ["time:night", "mood:cozy"]
+weight = 1.6
+""".strip()
+        + "\n",
+        encoding="utf-8",
+    )
+
+    store = CatalogStore(db_path=tmp_path / "manifest.db")
+    try:
+        stats = store.sync([wp_dir])
+        assert stats["added"] == 2
+
+        e1 = store.get_entry(img_root)
+        e2 = store.get_entry(img_nested)
+        assert e1 is not None and e2 is not None
+        assert {"subject:mountain", "mood:calm"} <= e1.tags
+        assert e1.artist == "Bierstadt"
+        assert e1.weight == 1.4
+        assert {"time:night", "mood:cozy"} <= e2.tags
+        assert e2.artist == "Hiroshige"
+        assert len(store.search("Bierstadt")) == 1
+
+        # Edit manifest and bump mtime -> sync auto-reloads without force_reanalyze
+        manifest.write_text(
+            """
+[[wallpaper]]
+file = "fjord.png"
+artist = "Turner"
+tags = ["subject:sea", "weather:storm"]
+weight = 1.9
+
+[[wallpaper]]
+file = "night/lantern.png"
+artist = "Hiroshige"
+tags = ["time:night", "mood:cozy"]
+weight = 1.6
+""".strip()
+            + "\n",
+            encoding="utf-8",
+        )
+        new_mtime = manifest.stat().st_mtime + 10.0
+        os.utime(manifest, (new_mtime, new_mtime))
+
+        stats2 = store.sync([wp_dir])
+        assert stats2["updated"] >= 1
+        e1_updated = store.get_entry(img_root)
+        assert e1_updated is not None
+        assert {"subject:sea", "weather:storm"} <= e1_updated.tags
+        assert e1_updated.artist == "Turner"
+        assert e1_updated.weight == 1.9
+        assert len(store.search("Turner")) == 1
+    finally:
+        store.close()

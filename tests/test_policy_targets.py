@@ -447,5 +447,87 @@ def test_caelestia_target_uses_set_subcommand_and_legacy_fallback(tmp_path: Path
     assert calls[1] == ["caelestia", "wallpaper", "-f", str(wp.resolve()), "--no-smart"]
 
 
+def test_palette_policy_mode_and_custom_rules_end_to_end(tmp_path: Path):
+    from borealis.config import load_config
+
+    wp_dir = tmp_path / "pal"
+    cool_blue = _make_png(wp_dir / "cool_blue.png", (30, 40, 95))
+    warm_orange = _make_png(wp_dir / "warm_orange.png", (235, 130, 40))
+
+    cfg_file = tmp_path / "borealis.toml"
+    cfg_file.write_text(
+        f"""
+[general]
+target = "none"
+wallpaper_dirs = ["{wp_dir}"]
+
+[policy]
+mode = "palette"
+palette = ["#1e285f", "#89b4fa"]
+
+[[rules]]
+name = "aurora_alert"
+when = "space.is_storm and not solar.is_day"
+mood = "aurora_override"
+priority = 100
+weight = 1.5
+tags = ["aurora", "cosmic"]
+palette = ["#00ffaa"]
+""".strip()
+        + "\n",
+        encoding="utf-8",
+    )
+    cfg = load_config(str(cfg_file))
+    assert cfg.policy_mode == "palette"
+    assert len(cfg.rules) == 1
+    assert cfg.rules[0].name == "aurora_alert"
+
+    # 1. Palette mode locks intent mood & palette when rule doesn't fire
+    day_ctx = {
+        "solar": {"elevation_deg": 40.0, "is_day": True},
+        "space": {"kp_index": 1.0, "is_storm": False},
+    }
+    pal_intent = build_target_intent(
+        day_ctx,
+        mode=cfg.policy_mode,
+        rules=cfg.rules,
+        policy_cfg=cfg.policy_config,
+    )
+    assert pal_intent.mood == "palette"
+    assert "#1e285f" in pal_intent.palette
+    assert "policy:palette" in pal_intent.contributors
+
+    store = CatalogStore(db_path=":memory:")
+    try:
+        store.sync([wp_dir])
+        scorer = WallpaperScorer(
+            visual_weight=0.1,
+            palette_weight=0.9,
+            temperature=0.0,
+        )
+        ranked = scorer.rank(store.list_entries(), pal_intent)
+        assert ranked[0].entry.path == cool_blue.resolve()
+        assert ranked[0].breakdown["palette"] > ranked[1].breakdown["palette"]
+    finally:
+        store.close()
+
+    # 2. Custom [[rules]] overrides policy at priority 95 when condition matches
+    storm_night_ctx = {
+        "solar": {"elevation_deg": -20.0, "is_day": False},
+        "space": {"kp_index": 7.0, "is_storm": True},
+    }
+    rule_intent = build_target_intent(
+        storm_night_ctx,
+        mode=cfg.policy_mode,
+        rules=cfg.rules,
+        policy_cfg=cfg.policy_config,
+    )
+    assert rule_intent.mood == "aurora_override"
+    assert "rule:aurora_alert" in rule_intent.contributors
+    assert rule_intent.tags.get("aurora", 0.0) > 0.0
+    assert "#00ffaa" in rule_intent.palette
+
+
+
 
 

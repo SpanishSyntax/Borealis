@@ -426,5 +426,171 @@ def test_desktop_plugin_ignores_hyprland_maximize_mode(monkeypatch):
     assert data_bg_fs["is_fullscreen"] is True
 
 
+def test_audio_plugin_wpctl_and_pactl_parsing(monkeypatch):
+    import types
+
+    from borealis.plugins import AudioContextPlugin
+
+    # 1. PipeWire (wpctl): muted sink + ignored monitor/cava streams -> NOT in_call
+    def _wpctl_ignored(cmd, capture_output=True, text=True, timeout=1.5):
+        if cmd[1] == "get-volume":
+            return types.SimpleNamespace(returncode=0, stdout="Volume: 0.65 [MUTED]\n", stderr="")
+        return types.SimpleNamespace(
+            returncode=0,
+            stdout=(
+                "Audio\n"
+                " └─ Streams:\n"
+                "      42. cava\n"
+                "          43. input_FL < Monitor of Built-in Audio [active]\n"
+                "      50. Spotify\n"
+                "          51. output_FL > Built-in Audio [active]\n"
+                "Video\n"
+                " └─ Devices:\n"
+            ),
+            stderr="",
+        )
+
+    monkeypatch.setattr("shutil.which", lambda name: "/usr/bin/wpctl" if name == "wpctl" else None)
+    monkeypatch.setattr("subprocess.run", _wpctl_ignored)
+    res1 = AudioContextPlugin().fetch({})
+    assert res1["backend"] == "pipewire"
+    assert res1["volume"] == 0.65
+    assert res1["muted"] is True
+    assert res1["sink_active"] is True
+    assert res1["mic_active"] is False
+    assert res1["in_call"] is False
+
+    # 2. PipeWire (wpctl): genuine active microphone capture -> in_call=True
+    def _wpctl_call(cmd, capture_output=True, text=True, timeout=1.5):
+        if cmd[1] == "get-volume":
+            return types.SimpleNamespace(returncode=0, stdout="Volume: 0.40\n", stderr="")
+        return types.SimpleNamespace(
+            returncode=0,
+            stdout=(
+                "Audio\n"
+                " └─ Streams:\n"
+                "      70. Discord [active]\n"
+                "          71. capture_FL < USB Microphone [active]\n"
+            ),
+            stderr="",
+        )
+
+    monkeypatch.setattr("subprocess.run", _wpctl_call)
+    res2 = AudioContextPlugin().fetch({})
+    assert res2["mic_active"] is True
+    assert res2["in_call"] is True
+    assert res2["muted"] is False
+
+    # 3. PulseAudio (pactl) fallback when wpctl is unavailable
+    def _pactl_run(cmd, capture_output=True, text=True, timeout=1.5):
+        if "source-outputs" in cmd:
+            return types.SimpleNamespace(
+                returncode=0,
+                stdout="11\t1\t9\tmodule-pipewire\tfloat32le\n",
+                stderr="",
+            )
+        return types.SimpleNamespace(returncode=0, stdout="22\t0\t8\tspotify\n", stderr="")
+
+    monkeypatch.setattr("shutil.which", lambda name: "/usr/bin/pactl" if name == "pactl" else None)
+    monkeypatch.setattr("subprocess.run", _pactl_run)
+    res3 = AudioContextPlugin().fetch({})
+    assert res3["backend"] == "pulse"
+    assert res3["in_call"] is True
+    assert res3["sink_active"] is True
+
+    # 4. Neither wpctl nor pactl available
+    monkeypatch.setattr("shutil.which", lambda name: None)
+    res4 = AudioContextPlugin().fetch({})
+    assert res4["backend"] == "unavailable"
+    assert res4["online"] is False
+    assert res4["in_call"] is False
+
+
+def test_weather_air_quality_and_location_payload_parsing(monkeypatch):
+    import borealis.plugins.environmental as env_mod
+    from borealis.plugins import AirQualityPlugin, WeatherPlugin
+
+    # 1. LocationPlugin: manual override, primary ipapi, fallback ipwho.is, offline fallback
+    manual = LocationPlugin(manual_lat=52.01, manual_lon=4.36)
+    assert manual.network is False
+    m_data = manual.fetch({})
+    assert m_data["source"] == "manual" and m_data["latitude"] == 52.01
+
+    def _loc_fallback(url, timeout=4.0):
+        if "ipapi.co" in url:
+            raise OSError("rate limited")
+        return {"success": True, "latitude": 35.68, "longitude": 139.76, "city": "Tokyo", "country": "Japan"}
+
+    monkeypatch.setattr(env_mod, "_http_get_json", _loc_fallback)
+    loc_data = LocationPlugin().fetch({})
+    assert loc_data["source"] == "ipwhois"
+    assert loc_data["city"] == "Tokyo"
+    assert loc_data["online"] is True
+
+    # 2. WeatherPlugin: rich Open-Meteo current payload (snow + fog + strong NW gusts)
+    def _weather_http(url, timeout=5.0):
+        return {
+            "current": {
+                "temperature_2m": -1.5,
+                "apparent_temperature": -7.2,
+                "relative_humidity_2m": 94,
+                "dew_point_2m": -2.1,
+                "cloud_cover": 92,
+                "visibility": 800.0,
+                "precipitation": 2.4,
+                "rain": 0.0,
+                "showers": 0.0,
+                "snowfall": 1.8,
+                "wind_speed_10m": 34.0,
+                "wind_gusts_10m": 68.0,
+                "wind_direction_10m": 315.0,
+                "surface_pressure": 998.4,
+                "weather_code": 73,
+            }
+        }
+
+    monkeypatch.setattr(env_mod, "_http_get_json", _weather_http)
+    w = WeatherPlugin().fetch({"location": {"latitude": 52.0, "longitude": 4.35}})
+    assert w["online"] is True
+    assert w["is_snowing"] is True
+    assert w["is_raining"] is False
+    assert w["is_foggy"] is True
+    assert w["is_windy"] is True
+    assert w["is_stormy"] is True  # gusts >= 65
+    assert w["wind_compass"] == "NW"
+    assert w["description"] == "Moderate snow"
+    assert w["dew_spread"] == 0.6
+    assert 0.0 < w["snow_intensity"] <= 1.0
+    assert 0.0 < w["fog_intensity"] <= 1.0
+    assert 0.0 < w["wind_intensity"] <= 1.0
+
+    # 3. AirQualityPlugin: hazy / unhealthy_sensitive classification & offline fallback
+    monkeypatch.setattr(
+        env_mod,
+        "_http_get_json",
+        lambda url, timeout=5.0: {
+            "current": {
+                "us_aqi": 135,
+                "european_aqi": 82,
+                "pm2_5": 48.2,
+                "pm10": 95.0,
+                "dust": 55.4,
+                "uv_index": 6.5,
+            }
+        },
+    )
+    aq = AirQualityPlugin().fetch({"location": {"latitude": 52.0, "longitude": 4.35}})
+    assert aq["online"] is True
+    assert aq["category"] == "unhealthy_sensitive"
+    assert aq["is_hazy"] is True
+    assert aq["uv_index"] == 6.5
+
+    monkeypatch.setattr(env_mod, "_http_get_json", lambda url, timeout=5.0: (_ for _ in ()).throw(OSError("offline")))
+    aq_off = AirQualityPlugin().fetch({})
+    assert aq_off["online"] is False
+    assert aq_off["category"] == "good"
+
+
+
 
 
